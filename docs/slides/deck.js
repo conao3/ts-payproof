@@ -298,8 +298,8 @@ function draw() {
       ctx.drawImage(mongoLogo, 96, lower + 24, 250, (250 * 278) / 1102)
     else text("MongoDB", 96, lower + 75, 44, "#193e35", 700)
     let storeEnd = paragraph("Atlas data store", 96, lower + 114, 456, 44, "#193e35", 700)
-    storeEnd = paragraph("Identities · suppliers", 96, storeEnd + 22, 456, 38)
-    paragraph("Approvals · state · audit", 96, storeEnd + 20, 456, 38)
+    storeEnd = paragraph("Identities, suppliers", 96, storeEnd + 22, 456, 38)
+    paragraph("Approvals, state, audit", 96, storeEnd + 20, 456, 38)
     ctx.strokeStyle = "#799489"
     ctx.lineWidth = 4
     ctx.beginPath()

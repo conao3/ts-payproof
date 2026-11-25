@@ -168,7 +168,7 @@ function App() {
               </p>
             )}
             <p className="demo-note">
-              Hackathon demonstration · Synthetic business data · Simulated payments
+              Hackathon demonstration / Synthetic business data / Simulated payments
             </p>
           </div>
         </section>
@@ -250,7 +250,6 @@ function Workspace({
         <Brand />
         <div className="organization">
           {person.organization}
-          <span className="organization-dot">·</span>
           <span>Invoice desk</span>
         </div>
         <div className="identity">
@@ -488,7 +487,7 @@ function Workspace({
                     <div>
                       <strong>{invoice.vendor.contactName}</strong>
                       <p>{invoice.vendor.contactPhone}</p>
-                      <span>Saved supplier contact · not from the invoice</span>
+                      <span>Saved supplier contact / not from the invoice</span>
                     </div>
                   </div>
                   {invoice.verification ? (
@@ -764,7 +763,7 @@ function Workspace({
                           : e.actor.endsWith("-approver")
                             ? "Payment approver"
                             : "Finance operator"}{" "}
-                        · revision {e.revision}
+                        / revision {e.revision}
                       </span>
                     </li>
                   ))}
@@ -779,7 +778,7 @@ function Workspace({
           <span className="small-dot" />
           Atlas-backed decision records
         </span>
-        <span>Synthetic data · Simulated payments · No real funds moved</span>
+        <span>Synthetic data / Simulated payments / No real funds moved</span>
       </footer>
     </div>
   )

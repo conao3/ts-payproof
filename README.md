@@ -12,11 +12,11 @@
 </p>
 
 <p align="center">
-  <a href="#what-the-demonstration-shows">Demo flow</a> ·
-  <a href="#run-locally">Run locally</a> ·
-  <a href="#checks">Checks</a> ·
-  <a href="#structure">Structure</a> ·
-  <a href="https://conao3.github.io/ts-payproof/">Site</a> ·
+  <a href="#what-the-demonstration-shows">Demo flow</a> |
+  <a href="#run-locally">Run locally</a> |
+  <a href="#checks">Checks</a> |
+  <a href="#structure">Structure</a> |
+  <a href="https://conao3.github.io/ts-payproof/">Site</a> |
   <a href="https://conao3.github.io/ts-payproof/slides/">Pitch</a>
 </p>
 

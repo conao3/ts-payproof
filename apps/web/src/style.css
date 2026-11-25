@@ -246,15 +246,13 @@ label {
   gap: 50px;
 }
 .organization {
+  display: flex;
+  gap: 24px;
   font-size: 17px;
   color: #44564c;
 }
 .organization > span:last-child {
   color: #879188;
-}
-.organization-dot {
-  padding: 0 12px;
-  color: #a6b0a7;
 }
 .identity {
   margin-left: auto;

@@ -250,7 +250,7 @@ export function VoicePanel({ invoiceId }: { invoiceId: string }) {
           <div className="voice-evidence-heading">
             Supporting Atlas records{" "}
             <span>
-              revision {answer.revision} · {new Date(answer.observedAt).toLocaleTimeString()}
+              revision {answer.revision} / {new Date(answer.observedAt).toLocaleTimeString()}
             </span>
           </div>
           <ul className="voice-evidence">
@@ -260,7 +260,7 @@ export function VoicePanel({ invoiceId }: { invoiceId: string }) {
                 <p>{item.detail}</p>
                 <span>
                   revision {item.revision}
-                  {item.at ? ` · ${new Date(item.at).toLocaleString()}` : ""}
+                  {item.at ? ` / ${new Date(item.at).toLocaleString()}` : ""}
                 </span>
               </li>
             ))}
