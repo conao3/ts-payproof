@@ -35,6 +35,16 @@ Built for **Agents in Context Toronto: a MongoDB Hackathon**, in the **Agents Yo
 5. The operator delegates execution to the payment agent. The server checks live authority and revisions in an Atlas transaction before calling the separate HTTP simulated-payment service.
 6. The returned ledger receipt is checked against the approved instruction. The decision trail records the responsible identity and reason for each step.
 
+The screenshots show synthetic data, captured against a local MongoDB with scripted language-model and ElevenLabs responses.
+
+![An invoice on hold because the requested bank account differs from the saved supplier account](images/bank-change-hold.png)
+
+![The payment approver records an independent check with the saved supplier contact](images/verification.png)
+
+![A confirmed simulated payment with its ledger receipt](images/payment-confirmed.png)
+
+![The decision trail listing each action, its reason and the responsible identity](images/decision-trail.png)
+
 Amending the amount or destination invalidates verification and approval. Parallel dispatches share one operation ID; the payment service binds that ID to one immutable instruction. An uncertain HTTP result is reconciled against the same operation rather than generating a fresh payment ID.
 
 **Payments are simulated.** The ledger records synthetic transfers; the application doesn't connect to a bank or send email. MongoDB Atlas and the configured language-model API are real. This is an application-level audit trail, not a tamper-proof database or a certification of regulatory compliance.
@@ -83,6 +93,10 @@ The server initializes validation rules, indexes and synthetic demo principals/s
 Only the API process receives the model key. The language model receives a restricted supplier-lookup tool and a payment-proposal tool; it never receives database credentials, a payment-service key, a human session or an approval tool. Requests and responses at external boundaries are validated with Zod.
 
 ### Read-only voice questions
+
+![A typed question about a held invoice with the answer, audio player and supporting records](images/voice-answer.png)
+
+This screenshot also shows synthetic data and scripted responses.
 
 On an invoice, record a question (up to 20 seconds) or type one. ElevenLabs transcribes recordings, the existing configured language model explains permitted Atlas records with validated evidence references, and ElevenLabs generates the spoken answer. The screen shows the transcript, answer, supporting records, invoice revision and observation time. Microphone recording requires HTTPS or localhost and browser permission. Missing voice configuration is shown explicitly; typed questions still return real model answers and Atlas evidence. A synthesis failure preserves the text answer and reports that audio is unavailable.
 
