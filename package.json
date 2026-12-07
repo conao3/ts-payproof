@@ -18,17 +18,17 @@
     "test:atlas": "node --env-file=.env node_modules/vite-plus/bin/vp test --config atlas.config.ts"
   },
   "dependencies": {
-    "@apollo/client": "^4.3.8",
-    "@apollo/server": "^5.5.2",
+    "@apollo/client": "^4.3.9",
+    "@apollo/server": "^5.5.4",
     "@conao3/apollo-server-integration-hono": "^0.1.3",
     "@graphql-typed-document-node/core": "^3.2.0",
     "@hono/node-server": "^2.1.11",
     "graphql": "^16.15.0",
     "hono": "^4.13.23",
-    "lucide-react": "^1.83.0",
-    "mongodb": "^7.9.1",
+    "lucide-react": "^1.88.0",
+    "mongodb": "^7.10.0",
     "react": "^19.3.1",
-    "react-aria-components": "^1.22.1",
+    "react-aria-components": "^1.23.0",
     "react-dom": "^19.3.1",
     "rxjs": "^7.8.2",
     "zod": "^4.6.7"
@@ -42,8 +42,8 @@
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.0",
-    "msw": "^3.0.8",
+    "@vitejs/plugin-react": "^6.3.1",
+    "msw": "^3.0.9",
     "tailwindcss": "^4.3.5",
     "vite-plus": "1.6.0"
   }

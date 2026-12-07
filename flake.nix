@@ -60,7 +60,7 @@
               src = pkgs.lib.cleanSource ./.;
               inherit pnpm;
               fetcherVersion = 5;
-              hash = "sha256-PNIK7fHMSwLWGZVyLhoh7pie4q0qrZvG2Ub6nllZinQ=";
+              hash = "sha256-R2R8KY0b1oQas8vmnpnP8E0t31cgOmw+0DG4xQ7FXgA=";
             };
             buildPhase = ''
               runHook preBuild
