@@ -1,5 +1,6 @@
 import * as z from "zod"
 import type { Actor, Invoice } from "../../../packages/core/src/model.ts"
+import { PayProofError } from "../../../packages/core/src/errors.ts"
 import { proposalSchema } from "../../../packages/core/src/model.ts"
 import type { Config } from "./config.ts"
 import type { Store } from "./store.ts"
@@ -114,12 +115,19 @@ export async function runAgent(
         }),
         signal: AbortSignal.timeout(60_000),
       })
-      if (!response.ok) throw new Error(`Language model request failed (HTTP ${response.status})`)
+      if (!response.ok)
+        throw new PayProofError(
+          "AGENT_UNAVAILABLE",
+          `Language model request failed (HTTP ${response.status})`,
+        )
       const completion = completionSchema.parse(await response.json())
       const message = completion.choices[0]!.message
       messages.push(message)
       if (!message.tool_calls?.length)
-        throw new Error("The language model did not provide a required tool call. Nothing was paid")
+        throw new PayProofError(
+          "AGENT_OUTPUT_INVALID",
+          "The language model did not provide a required tool call. Nothing was paid",
+        )
       for (const call of message.tool_calls) {
         if (call.function.name === "lookup_supplier") {
           const input = z
@@ -155,7 +163,7 @@ export async function runAgent(
           await store.deny(
             actor,
             invoiceId,
-            `Agent requested unavailable tool ${call.function.name.slice(0, 100)}. Approval and verification are human-only`,
+            "Agent requested an unavailable tool. Approval and verification are human-only",
           )
           messages.push({
             role: "tool",
@@ -167,15 +175,28 @@ export async function runAgent(
         }
       }
     }
-    throw new Error("Agent reached its tool-call limit without a valid proposal")
+    throw new PayProofError(
+      "AGENT_OUTPUT_INVALID",
+      "Agent reached its tool-call limit without a valid proposal",
+    )
   } catch (error) {
-    const safeMessage =
-      error instanceof z.ZodError
-        ? "Language model output failed schema validation. No payment was proposed"
-        : error instanceof Error
-          ? error.message
-          : "Agent failed"
-    await store.extractionFailed(actor, invoiceId, safeMessage)
-    throw new Error(safeMessage, { cause: error })
+    const safeError =
+      error instanceof PayProofError
+        ? error
+        : error instanceof z.ZodError || error instanceof SyntaxError
+          ? new PayProofError(
+              "AGENT_OUTPUT_INVALID",
+              "Language model output failed schema validation. No payment was proposed",
+              undefined,
+              { cause: error },
+            )
+          : new PayProofError(
+              "AGENT_UNAVAILABLE",
+              "The invoice agent could not finish. Check the invoice and try again",
+              undefined,
+              { cause: error },
+            )
+    await store.extractionFailed(actor, invoiceId, invoice.revision, safeError.message)
+    throw safeError
   }
 }

@@ -123,4 +123,19 @@ describe("payment authority is bound to the actual instruction", () => {
     expect(() => proposalSchema.parse({ ...proposal, amountCents: -100 })).toThrow()
     expect(() => proposalSchema.parse({ ...proposal, currency: "USD" })).toThrow()
   })
+  it("rejects invalid identifier text and extra or missing proposal fields", () => {
+    const valid = invoice().proposal!
+    expect(proposalSchema.safeParse({ ...valid, invoiceNumber: "SAMPLE\u200B-1" }).success).toBe(
+      false,
+    )
+    expect(proposalSchema.safeParse({ ...valid, invoiceNumber: "ß".repeat(51) }).success).toBe(
+      false,
+    )
+    expect(proposalSchema.safeParse({ ...valid, beneficiaryAccount: "" }).success).toBe(false)
+    expect(proposalSchema.safeParse({ ...valid, reason: "  " }).success).toBe(false)
+    expect(proposalSchema.safeParse({ ...valid, currency: undefined }).success).toBe(false)
+    expect(proposalSchema.safeParse({ ...valid, additionalField: "unexpected" }).success).toBe(
+      false,
+    )
+  })
 })

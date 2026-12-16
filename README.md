@@ -113,6 +113,12 @@ pnpm start
 
 `nix run` builds and starts the same application and ledger from a Nix store artifact. Supply environment variables in the invoking shell. The application and ledger listen only on loopback. A deployment must provide a same-origin reverse proxy, set `APP_ORIGIN` to its HTTPS origin, keep ledger access private and inject secrets outside the source tree.
 
+### Invoice amounts and API diagnostics
+
+Manual amendments accept a plain CAD amount from 0.01 through 1000000.00 with up to two decimal places. The application rejects fractional cents instead of rounding; it sends integer cents to GraphQL. Use the invoice's reviewed payable total: PayProof does not calculate tax or construction holdback.
+
+GraphQL input errors include an `extensions.code` of `BAD_USER_INPUT` and an `extensions.field` when a field reaches application validation. GraphQL itself still handles missing or wrongly typed arguments. Clients can also distinguish `DUPLICATE_INVOICE` (supplier and canonical invoice number already exist), `SUBMISSION_CONFLICT` (the same submission key was used for different email text), `CONFLICT` (reload and review the current invoice), and `PAYMENT_UNCERTAIN` (retry the same invoice revision to reconcile the existing operation). Reuse the exact key and email text if a submission response was lost. Unexpected execution errors do not expose provider or database diagnostics.
+
 ## Restore the presenter demo
 
 On the presenter workstation, keep the existing application, ledger, UI and pitch servers running on ports 4100, 4101, 5173 and 4174. With the local `.env` and Chrome DevTools profile `conao3` available, run:

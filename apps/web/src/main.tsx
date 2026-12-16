@@ -9,6 +9,7 @@ import {
   Checkbox,
   Disclosure,
   DisclosurePanel,
+  FieldError,
   Label,
   TextArea,
   TextField,
@@ -48,6 +49,7 @@ import {
 import { getFragmentData } from "./graphql/generated/fragment-masking"
 import "./style.css"
 import { VoicePanel } from "./voice-panel.tsx"
+import { parseCadCents } from "../../../packages/core/src/money.ts"
 
 const client = new ApolloClient({
   link: new HttpLink({ uri: "/api/graphql", credentials: "same-origin" }),
@@ -207,6 +209,7 @@ function Workspace({
   const [edit, setEdit] = useState(false)
   const [editAmount, setEditAmount] = useState("")
   const [editAccount, setEditAccount] = useState("")
+  const amendmentCents = parseCadCents(editAmount)
   const invoices = query.data?.invoices.map((i) => getFragmentData(InvoiceViewFragmentDoc, i)) ?? []
   const invoice = invoices.find((i) => i.id === selected) ?? invoices[0]
   const operator = person.role === "operator"
@@ -227,8 +230,13 @@ function Workspace({
     } catch (e) {
       setError(e instanceof Error ? e.message : "The action could not be completed")
     } finally {
-      await query.refetch()
-      setBusy("")
+      try {
+        await query.refetch()
+      } catch {
+        // Apollo exposes the refresh failure through query.error; the action's result stands.
+      } finally {
+        setBusy("")
+      }
     }
   }
   async function process() {
@@ -659,9 +667,16 @@ function Workspace({
                         An amendment invalidates any previous verification and approval.
                       </p>
                       <div className="amend-fields">
-                        <TextField value={editAmount} onChange={setEditAmount}>
+                        <TextField
+                          value={editAmount}
+                          onChange={setEditAmount}
+                          isInvalid={editAmount !== "" && amendmentCents === null}
+                        >
                           <Label>Amount (CAD)</Label>
                           <Input inputMode="decimal" />
+                          <FieldError>
+                            Enter 0.01 to 1000000.00 with up to two decimal places.
+                          </FieldError>
                         </TextField>
                         <TextField value={editAccount} onChange={setEditAccount}>
                           <Label>Destination account</Label>
@@ -669,18 +684,15 @@ function Workspace({
                         </TextField>
                         <Button
                           className="secondary"
-                          isDisabled={
-                            !!busy ||
-                            !Number.isFinite(Number(editAmount)) ||
-                            Math.round(Number(editAmount) * 100) <= 0
-                          }
+                          isDisabled={!!busy || amendmentCents === null}
                           onPress={() =>
                             vars &&
+                            amendmentCents !== null &&
                             void act("Saving amendment and invalidating previous approval…", () =>
                               revise({
                                 variables: {
                                   ...vars,
-                                  amountCents: Math.round(Number(editAmount) * 100),
+                                  amountCents: amendmentCents,
                                   beneficiaryAccount: editAccount,
                                 },
                               }),

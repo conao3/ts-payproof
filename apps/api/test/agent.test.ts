@@ -153,6 +153,39 @@ describe("real HTTP agent tool protocol with a controlled provider", () => {
     expect(store.propose).not.toHaveBeenCalled()
     expect(store.extractionFailed).toHaveBeenCalled()
   })
+  it("does not retain malformed provider tool arguments in the failure or audit", async () => {
+    server.use(
+      http.post("https://llm.example.test/v1/chat/completions", () =>
+        HttpResponse.json({
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                tool_calls: [
+                  {
+                    id: "tool-1",
+                    type: "function",
+                    function: { name: "request_payment", arguments: "synthetic malformed JSON" },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      ),
+    )
+    const { store } = fixture()
+    await expect(runAgent(store, config, operator, "invoice", 0)).rejects.toMatchObject({
+      code: "AGENT_OUTPUT_INVALID",
+    })
+    expect(store.propose).not.toHaveBeenCalled()
+    expect(store.extractionFailed).toHaveBeenCalledWith(
+      agent,
+      "invoice",
+      0,
+      "Language model output failed schema validation. No payment was proposed",
+    )
+  })
   it("does not enter extracting when the agent principal is unavailable", async () => {
     const { store } = fixture()
     store.principal.mockRejectedValueOnce(new Error("Agent disabled"))
@@ -172,6 +205,7 @@ describe("real HTTP agent tool protocol with a controlled provider", () => {
     expect(store.extractionFailed).toHaveBeenCalledWith(
       agent,
       "invoice",
+      0,
       "Language model request failed (HTTP 503)",
     )
   })

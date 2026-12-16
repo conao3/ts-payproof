@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto"
-import type { Db } from "mongodb"
+import { MongoServerError, type Db } from "mongodb"
 import * as z from "zod"
-import type { Payment } from "../../../packages/core/src/model.ts"
+import { amountCentsSchema, type Payment } from "../../../packages/core/src/model.ts"
 
 export const paymentInputSchema = z.object({
   tenant: z.string().min(1).max(100),
   operationId: z.uuid(),
   invoiceId: z.uuid(),
   payloadHash: z.string().regex(/^[0-9a-f]{64}$/),
-  amountCents: z.number().int().positive().max(100_000_000),
+  amountCents: amountCentsSchema,
   currency: z.literal("CAD"),
   beneficiaryAccount: z.string().min(6).max(100),
 })
@@ -47,9 +47,15 @@ export function createPaymentService(db: Db) {
       await payments.insertOne(payment)
       return payment
     } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === 11000) {
+      if (error instanceof MongoServerError && error.code === 11000) {
         const concurrent = await find(input.tenant, input.operationId)
-        if (concurrent && samePayment(concurrent, input)) return concurrent
+        if (concurrent) {
+          if (!samePayment(concurrent, input))
+            throw new Error("Operation ID is already bound to different payment details", {
+              cause: error,
+            })
+          return concurrent
+        }
       }
       throw error
     }

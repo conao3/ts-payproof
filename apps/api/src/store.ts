@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { MongoClient, type Db, type ClientSession } from "mongodb"
+import { MongoClient, MongoServerError, type Db, type ClientSession } from "mongodb"
 import type {
   Actor,
   AuditEvent,
@@ -16,7 +16,12 @@ import {
   assertRole,
   digest,
   paymentHash,
+  proposalSchema,
+  amountCentsSchema,
+  accountSchema,
 } from "../../../packages/core/src/model.ts"
+
+import { PayProofError } from "../../../packages/core/src/errors.ts"
 
 export const demoTenant = "maple-ridge"
 export function event(actor: Actor, kind: string, reason: string, revision: number): AuditEvent {
@@ -121,13 +126,13 @@ export function createStore(client: MongoClient, db: Db) {
       { _id: actor.id, tenant: actor.tenant, role: actor.role, enabled: true },
       { session },
     )
-    if (!p) throw new Error("This identity is disabled or unavailable")
+    if (!p) throw new PayProofError("FORBIDDEN", "This identity is disabled or unavailable")
     return p
   }
   async function get(actor: Actor, id: string, session?: ClientSession): Promise<Invoice> {
     await principal(actor, session)
     const invoice = await invoices.findOne({ _id: id, tenant: actor.tenant }, { session })
-    if (!invoice) throw new Error("Invoice not found")
+    if (!invoice) throw new PayProofError("NOT_FOUND", "Invoice not found")
     return invoice
   }
   async function deny(actor: Actor, id: string | null, reason: string): Promise<void> {
@@ -151,19 +156,25 @@ export function createStore(client: MongoClient, db: Db) {
   ): Promise<Invoice> {
     assertRole(actor, ["operator"])
     const p = await principal(actor)
-    const existing = await invoices.findOne({ tenant: actor.tenant, submissionKey })
-    if (existing) {
-      if (existing.sourceHash !== digest(sourceEmail))
-        throw new Error("Submission key is already bound to different email content")
+    const sourceHash = digest(sourceEmail)
+    const binding = { tenant: actor.tenant, submissionKey }
+    function checkBinding(existing: Invoice): Invoice {
+      if (existing.sourceHash !== sourceHash)
+        throw new PayProofError(
+          "SUBMISSION_CONFLICT",
+          "Submission key is already bound to different email content",
+        )
       return existing
     }
+    const existing = await invoices.findOne(binding)
+    if (existing) return checkBinding(existing)
     const now = new Date().toISOString()
     const invoice: Invoice = {
       _id: randomUUID(),
       tenant: actor.tenant,
       submissionKey,
       sourceEmail,
-      sourceHash: digest(sourceEmail),
+      sourceHash,
       createdAt: now,
       updatedAt: now,
       revision: 0,
@@ -182,9 +193,9 @@ export function createStore(client: MongoClient, db: Db) {
       await invoices.insertOne(invoice)
       return invoice
     } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === 11000) {
-        const concurrent = await invoices.findOne({ tenant: actor.tenant, submissionKey })
-        if (concurrent && concurrent.sourceHash === invoice.sourceHash) return concurrent
+      if (error instanceof MongoServerError && error.code === 11000) {
+        const concurrent = await invoices.findOne(binding)
+        if (concurrent) return checkBinding(concurrent)
       }
       throw error
     }
@@ -212,7 +223,11 @@ export function createStore(client: MongoClient, db: Db) {
       },
       { returnDocument: "after" },
     )
-    if (!updated) throw new Error("Invoice changed or another agent is already processing it")
+    if (!updated)
+      throw new PayProofError(
+        "CONFLICT",
+        "Invoice changed or another agent is already processing it",
+      )
     return updated
   }
   async function lookupVendor(actor: Actor, name: string): Promise<Vendor | null> {
@@ -230,50 +245,73 @@ export function createStore(client: MongoClient, db: Db) {
       { $push: { events: event(actor, kind, reason, current.revision) } },
     )
   }
-  async function propose(actor: Actor, id: string, proposal: Proposal): Promise<Invoice> {
+  async function propose(actor: Actor, id: string, rawProposal: Proposal): Promise<Invoice> {
     assertRole(actor, ["agent"])
+    const proposal = proposalSchema.parse(rawProposal)
     const p = await principal(actor)
     const vendor = await vendors.findOne({ _id: proposal.vendorId, tenant: actor.tenant })
     if (!vendor)
-      throw new Error("Supplier must match a saved vendor. Email cannot create a trusted supplier")
+      throw new PayProofError(
+        "AGENT_OUTPUT_INVALID",
+        "Supplier must match a saved vendor. Email cannot create a trusted supplier",
+      )
     const before = await get(actor, id)
     const revision = before.revision + 1
     const changed = proposal.beneficiaryAccount !== vendor.account
-    const updated = await invoices.findOneAndUpdate(
-      { _id: id, tenant: actor.tenant, revision: before.revision, status: "extracting" },
-      {
-        $set: {
-          proposal,
-          vendor,
-          revision,
-          policyRevision: p.policyRevision,
-          status: changed ? "awaiting_verification" : "awaiting_approval",
-          verification: null,
-          approval: null,
-          updatedAt: new Date().toISOString(),
-        },
-        $push: {
-          events: event(
-            actor,
-            changed ? "BANK_CHANGE_BLOCKED" : "APPROVAL_REQUIRED",
-            changed
-              ? "Destination differs from the saved supplier account. Independent verification is required; email contact details are not trusted"
-              : "Saved supplier account matches. Human approval is still required",
+    let updated: Invoice | null
+    try {
+      updated = await invoices.findOneAndUpdate(
+        { _id: id, tenant: actor.tenant, revision: before.revision, status: "extracting" },
+        {
+          $set: {
+            proposal,
+            vendor,
             revision,
-          ),
+            policyRevision: p.policyRevision,
+            status: changed ? "awaiting_verification" : "awaiting_approval",
+            verification: null,
+            approval: null,
+            updatedAt: new Date().toISOString(),
+          },
+          $push: {
+            events: event(
+              actor,
+              changed ? "BANK_CHANGE_BLOCKED" : "APPROVAL_REQUIRED",
+              changed
+                ? "Destination differs from the saved supplier account. Independent verification is required; email contact details are not trusted"
+                : "Saved supplier account matches. Human approval is still required",
+              revision,
+            ),
+          },
         },
-      },
-      { returnDocument: "after" },
-    )
-    if (!updated) throw new Error("Invoice state changed while the agent was working")
+        { returnDocument: "after" },
+      )
+    } catch (error) {
+      // This update changes only one indexed key: the supplier's canonical invoice number.
+      if (error instanceof MongoServerError && error.code === 11000)
+        throw new PayProofError(
+          "DUPLICATE_INVOICE",
+          "An invoice with this number already exists for this supplier",
+          undefined,
+          { cause: error },
+        )
+      throw error
+    }
+    if (!updated)
+      throw new PayProofError("CONFLICT", "Invoice state changed while the agent was working")
     return updated
   }
-  async function extractionFailed(actor: Actor, id: string, message: string): Promise<void> {
+  async function extractionFailed(
+    actor: Actor,
+    id: string,
+    revision: number,
+    message: string,
+  ): Promise<void> {
     await invoices.updateOne(
-      { _id: id, tenant: actor.tenant, status: "extracting" },
+      { _id: id, tenant: actor.tenant, revision, status: "extracting" },
       {
-        $set: { status: "extraction_failed", error: message },
-        $push: { events: event(actor, "AGENT_FAILED", message, 0) },
+        $set: { status: "extraction_failed", error: message, updatedAt: new Date().toISOString() },
+        $push: { events: event(actor, "AGENT_FAILED", message, revision) },
       },
     )
   }
@@ -287,9 +325,12 @@ export function createStore(client: MongoClient, db: Db) {
     assertRole(actor, ["approver"])
     const invoice = await get(actor, id)
     if (!invoice.vendor || contactRef !== invoice.vendor.contactRef)
-      throw new Error("Use the saved supplier contact, not contact details from the email")
+      throw new PayProofError(
+        "CONFLICT",
+        "Use the saved supplier contact, not contact details from the email",
+      )
     if (invoice.revision !== revision || invoice.status !== "awaiting_verification")
-      throw new Error("Invoice is not awaiting verification at this revision")
+      throw new PayProofError("CONFLICT", "Invoice is not awaiting verification at this revision")
     const hash = paymentHash(invoice)
     const verification = {
       actorId: actor.id,
@@ -306,7 +347,7 @@ export function createStore(client: MongoClient, db: Db) {
       },
       { returnDocument: "after" },
     )
-    if (!updated) throw new Error("Invoice changed. Verify the current details")
+    if (!updated) throw new PayProofError("CONFLICT", "Invoice changed. Verify the current details")
     return updated
   }
   async function approve(
@@ -336,7 +377,7 @@ export function createStore(client: MongoClient, db: Db) {
       },
       { returnDocument: "after" },
     )
-    if (!updated) throw new Error("Invoice changed or was already approved")
+    if (!updated) throw new PayProofError("CONFLICT", "Invoice changed or was already approved")
     return updated
   }
   async function revise(
@@ -353,8 +394,12 @@ export function createStore(client: MongoClient, db: Db) {
       !invoice.vendor ||
       ["dispatching", "paid", "cancelled", "extracting"].includes(invoice.status)
     )
-      throw new Error("This invoice cannot be revised")
-    const proposal = { ...invoice.proposal, amountCents, beneficiaryAccount }
+      throw new PayProofError("CONFLICT", "This invoice cannot be revised")
+    const proposal = {
+      ...invoice.proposal,
+      amountCents: amountCentsSchema.parse(amountCents),
+      beneficiaryAccount: accountSchema.parse(beneficiaryAccount),
+    }
     const updated = await invoices.findOneAndUpdate(
       { _id: id, tenant: actor.tenant, revision, status: invoice.status },
       {
@@ -364,7 +409,7 @@ export function createStore(client: MongoClient, db: Db) {
           verification: null,
           approval: null,
           status:
-            beneficiaryAccount === invoice.vendor.account
+            proposal.beneficiaryAccount === invoice.vendor.account
               ? "awaiting_approval"
               : "awaiting_verification",
           updatedAt: new Date().toISOString(),
@@ -380,7 +425,7 @@ export function createStore(client: MongoClient, db: Db) {
       },
       { returnDocument: "after" },
     )
-    if (!updated) throw new Error("Invoice changed. Reload before editing")
+    if (!updated) throw new PayProofError("CONFLICT", "Invoice changed. Reload before editing")
     return updated
   }
   async function cancel(actor: Actor, id: string, revision: number): Promise<Invoice> {
@@ -409,7 +454,8 @@ export function createStore(client: MongoClient, db: Db) {
       { returnDocument: "after" },
     )
     if (!updated)
-      throw new Error(
+      throw new PayProofError(
+        "CONFLICT",
         "Payment may already be dispatching. Check its result before taking further action",
       )
     return updated
@@ -421,11 +467,15 @@ export function createStore(client: MongoClient, db: Db) {
         async () => {
           const p = await principal(actor, session)
           const invoice = await get(actor, id, session)
+          if (invoice.revision !== revision)
+            throw new PayProofError("CONFLICT", "Payment revision changed")
           if (["dispatching", "paid"].includes(invoice.status)) return invoice
-          if (invoice.revision !== revision) throw new Error("Payment revision changed")
           const hash = assertDispatchable(invoice, actor)
           if (p.policyRevision !== invoice.policyRevision)
-            throw new Error("Authorization policy changed. Re-approval is required")
+            throw new PayProofError(
+              "CONFLICT",
+              "Authorization policy changed. Re-approval is required",
+            )
           const vendor = await vendors.updateOne(
             { _id: invoice.vendor!._id, tenant: actor.tenant, revision: invoice.vendor!.revision },
             { $inc: { fence: 1 } },
@@ -448,7 +498,7 @@ export function createStore(client: MongoClient, db: Db) {
             { session },
           )
           if (vendor.matchedCount !== 1 || agent.matchedCount !== 1 || approver.matchedCount !== 1)
-            throw new Error("Supplier or authority changed. Payment is held")
+            throw new PayProofError("CONFLICT", "Supplier or authority changed. Payment is held")
           const updated = await invoices.findOneAndUpdate(
             {
               _id: id,
@@ -474,7 +524,7 @@ export function createStore(client: MongoClient, db: Db) {
             },
             { session, returnDocument: "after" },
           )
-          if (!updated) throw new Error("Another operation changed the payment")
+          if (!updated) throw new PayProofError("CONFLICT", "Another operation changed the payment")
           return updated
         },
         { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" } },
@@ -495,7 +545,10 @@ export function createStore(client: MongoClient, db: Db) {
       payment.beneficiaryAccount !== invoice.proposal!.beneficiaryAccount ||
       payment.currency !== "CAD"
     )
-      throw new Error("Payment receipt does not match the approved instruction")
+      throw new PayProofError(
+        "PAYMENT_UNCERTAIN",
+        "Payment receipt does not match the approved instruction",
+      )
     const updated = await invoices.findOneAndUpdate(
       {
         _id: invoice._id,

@@ -156,6 +156,9 @@ describe("real Atlas authorization and concurrency", () => {
     const confirmed = await store.finishDispatch(agent, d, results[0])
     expect(confirmed.status).toBe("paid")
     expect((await store.claimDispatch(agent, i._id, i.revision)).operationId).toBe(d.operationId)
+    await expect(store.claimDispatch(agent, i._id, i.revision - 1)).rejects.toThrow(
+      "revision changed",
+    )
   })
   it("rejects a supplier revision change before an approved payment dispatches", async () => {
     const i = await approved()
@@ -179,7 +182,9 @@ describe("real Atlas authorization and concurrency", () => {
       ...i.proposal,
       invoiceNumber: " " + i.proposal!.invoiceNumber.toLowerCase() + " ",
     })
-    await expect(store.propose(agent, second._id, proposal)).rejects.toMatchObject({ code: 11000 })
+    await expect(store.propose(agent, second._id, proposal)).rejects.toMatchObject({
+      code: "DUPLICATE_INVOICE",
+    })
   })
   it("resolves cancellation and dispatch races to one valid state", async () => {
     const i = await approved()

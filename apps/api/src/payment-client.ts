@@ -1,6 +1,7 @@
 import * as z from "zod"
 import type { Actor, Invoice, Payment } from "../../../packages/core/src/model.ts"
-import { assertRole, paymentHash } from "../../../packages/core/src/model.ts"
+import { PayProofError } from "../../../packages/core/src/errors.ts"
+import { amountCentsSchema, assertRole, paymentHash } from "../../../packages/core/src/model.ts"
 import type { Store } from "./store.ts"
 import type { Config } from "./config.ts"
 
@@ -10,7 +11,7 @@ const paymentSchema = z.object({
   operationId: z.string(),
   invoiceId: z.string(),
   payloadHash: z.string(),
-  amountCents: z.number().int(),
+  amountCents: amountCentsSchema,
   currency: z.literal("CAD"),
   beneficiaryAccount: z.string(),
   receipt: z.string(),
@@ -72,7 +73,7 @@ export async function recordPayment(config: Config, invoice: Invoice): Promise<P
   return { ...result.recordPayment, _id: result.recordPayment.id }
 }
 export async function dispatchPayment(
-  store: Store,
+  store: Pick<Store, "principal" | "agentFor" | "claimDispatch" | "finishDispatch" | "audit">,
   config: Config,
   operator: Actor,
   invoiceId: string,
@@ -83,7 +84,8 @@ export async function dispatchPayment(
   const agent = store.agentFor(operator)
   const invoice = await store.claimDispatch(agent, invoiceId, revision)
   if (invoice.status === "paid") return invoice
-  if (!invoice.operationId) throw new Error("No authorized payment operation exists")
+  if (!invoice.operationId)
+    throw new PayProofError("PAYMENT_UNCERTAIN", "No authorized payment operation exists")
   try {
     let payment = await lookupPayment(config, invoice.tenant, invoice.operationId)
     if (!payment) {
@@ -93,10 +95,7 @@ export async function dispatchPayment(
         payment = await lookupPayment(config, invoice.tenant, invoice.operationId)
       }
     }
-    if (!payment)
-      throw new Error(
-        "Payment result is uncertain. Retry to verify the same operation; a new payment will not be created",
-      )
+    if (!payment) throw new Error("No ledger receipt returned")
     return await store.finishDispatch(agent, invoice, payment)
   } catch (error) {
     await store.audit(
@@ -105,6 +104,12 @@ export async function dispatchPayment(
       "DISPATCH_UNCERTAIN",
       "Awaiting independent confirmation from simulated ledger. The same operation ID will be reused",
     )
-    throw error
+    if (error instanceof PayProofError) throw error
+    throw new PayProofError(
+      "PAYMENT_UNCERTAIN",
+      "Payment result is uncertain. Retry to verify the same operation; a new payment will not be created",
+      undefined,
+      { cause: error },
+    )
   }
 }

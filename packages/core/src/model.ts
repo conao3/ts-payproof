@@ -1,23 +1,31 @@
 import { createHash } from "node:crypto"
 import * as z from "zod"
+import { PayProofError } from "./errors.ts"
+import { MAX_PAYMENT_CENTS } from "./money.ts"
 
-export const proposalSchema = z.object({
-  vendorId: z.string().min(1),
-  invoiceNumber: z
+const canonicalIdentifier = (minimum: number) =>
+  z
     .string()
     .trim()
-    .min(1)
-    .max(100)
-    .transform((value) => value.toUpperCase()),
-  amountCents: z.number().int().positive().max(100_000_000),
+    .transform((value) => value.toUpperCase())
+    .pipe(
+      z
+        .string()
+        .min(minimum)
+        .max(100)
+        .regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u),
+    )
+
+export const amountCentsSchema = z.number().int().positive().max(MAX_PAYMENT_CENTS)
+export const accountSchema = canonicalIdentifier(6)
+
+export const proposalSchema = z.strictObject({
+  vendorId: z.string().min(1).max(100),
+  invoiceNumber: canonicalIdentifier(1),
+  amountCents: amountCentsSchema,
   currency: z.literal("CAD"),
-  beneficiaryAccount: z
-    .string()
-    .trim()
-    .min(6)
-    .max(100)
-    .transform((value) => value.toUpperCase()),
-  reason: z.string().min(1).max(2000),
+  beneficiaryAccount: accountSchema,
+  reason: z.string().trim().min(1).max(2000),
 })
 export type Proposal = z.infer<typeof proposalSchema>
 export type Role = "operator" | "approver" | "agent"
@@ -129,32 +137,36 @@ export function accountChanged(invoice: Invoice): boolean {
 
 export function assertRole(actor: Actor, roles: Role[]): void {
   if (!roles.includes(actor.role))
-    throw new Error("This identity does not have permission for that action")
+    throw new PayProofError("FORBIDDEN", "This identity does not have permission for that action")
 }
 
 export function assertCanApprove(invoice: Invoice, actor: Actor, expectedHash: string): string {
   assertRole(actor, ["approver"])
-  if (actor.tenant !== invoice.tenant) throw new Error("Invoice not found")
+  if (actor.tenant !== invoice.tenant) throw new PayProofError("NOT_FOUND", "Invoice not found")
   if (!["awaiting_verification", "awaiting_approval"].includes(invoice.status))
-    throw new Error("Invoice is not awaiting approval")
+    throw new PayProofError("CONFLICT", "Invoice is not awaiting approval")
   const hash = paymentHash(invoice)
-  if (expectedHash !== hash) throw new Error("Payment details changed. Review them again")
+  if (expectedHash !== hash)
+    throw new PayProofError("CONFLICT", "Payment details changed. Review them again")
   if (
     accountChanged(invoice) &&
     (!invoice.verification || invoice.verification.payloadHash !== hash)
   )
-    throw new Error("Independent verification with the saved contact is required")
+    throw new PayProofError(
+      "CONFLICT",
+      "Independent verification with the saved contact is required",
+    )
   return hash
 }
 
 export function assertDispatchable(invoice: Invoice, actor: Actor): string {
   assertRole(actor, ["agent"])
-  if (actor.tenant !== invoice.tenant) throw new Error("Invoice not found")
-  if (invoice.status !== "approved") throw new Error("Payment is not approved")
+  if (actor.tenant !== invoice.tenant) throw new PayProofError("NOT_FOUND", "Invoice not found")
+  if (invoice.status !== "approved") throw new PayProofError("CONFLICT", "Payment is not approved")
   const hash = paymentHash(invoice)
   if (invoice.approval?.payloadHash !== hash)
-    throw new Error("Approval does not cover these payment details")
+    throw new PayProofError("CONFLICT", "Approval does not cover these payment details")
   if (accountChanged(invoice) && invoice.verification?.payloadHash !== hash)
-    throw new Error("Verification does not cover these payment details")
+    throw new PayProofError("CONFLICT", "Verification does not cover these payment details")
   return hash
 }

@@ -16,6 +16,7 @@ export function createVoiceRoutes(
   const app = new Hono()
   app.use("*", async (c, next) => {
     c.header("Cache-Control", "no-store")
+    c.header("X-Content-Type-Options", "nosniff")
     const origin = c.req.header("origin")
     if (origin && origin !== new URL(config.APP_ORIGIN).origin)
       return c.json({ error: "Origin not allowed" }, 403)
