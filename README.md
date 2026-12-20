@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.png" alt="PayProof: an auditable invoice agent for Canadian construction businesses" width="880">
+  <img src="docs/assets/banner.png" alt="payproof: an auditable invoice agent for Canadian construction businesses" width="880">
 </p>
 
 <p align="center"><strong>An invoice agent you can audit: a changed bank account waits for an independent human check</strong></p>
@@ -20,7 +20,7 @@
   <a href="https://conao3.github.io/ts-payproof/slides/">Pitch</a>
 </p>
 
-# PayProof
+# payproof
 
 An invoice-processing agent for Canadian construction businesses. It reads a supplier email, looks up the supplier in MongoDB Atlas, and proposes a payment. A changed bank account is held until a human records an independent check using the **saved supplier contact**. The exact invoice revision, amount, destination, supplier revision and authorization policy are bound to the approval before a simulated payment can execute.
 
