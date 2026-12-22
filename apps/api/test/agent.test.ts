@@ -40,6 +40,7 @@ const config: Config = {
   OPERATOR_ACCESS_KEY: "test-only-operator",
   APPROVER_ACCESS_KEY: "test-only-approver",
   APP_ORIGIN: "https://app.example.test",
+  API_PORT: 4100,
 }
 const operator = { id: "operator", tenant: "demo", role: "operator" as const }
 const agent = { id: "agent", tenant: "demo", role: "agent" as const }

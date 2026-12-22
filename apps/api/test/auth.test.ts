@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto"
 import { afterEach, describe, expect, it, vi } from "vite-plus/test"
-import { readSession, signSession } from "../src/auth.ts"
+import { equalSecret, readSession, signSession } from "../src/auth.ts"
 
 const secret = "unit-test-only-secret-do-not-use-in-production"
 
@@ -8,7 +8,15 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe("signed session tokens", () => {
+describe("signed session tokens and constant-time secret comparison", () => {
+  it("compares secrets across differing lengths and multibyte UTF-8 strings", () => {
+    expect(equalSecret("exact-secret-value-01", "exact-secret-value-01")).toBe(true)
+    expect(equalSecret("exact-secret-value-01", "exact-secret-value-02")).toBe(false)
+    expect(equalSecret("short", "a-much-longer-secret-string-for-comparison")).toBe(false)
+    expect(equalSecret("秘密鍵-alpha-12345", "秘密鍵-alpha-12345")).toBe(true)
+    expect(equalSecret("秘密鍵-alpha-12345", "秘密鍵-beta-12345")).toBe(false)
+  })
+
   it("rejects a forged approver role and a token signed with another key", () => {
     const operator = {
       id: "maple-ridge-operator",

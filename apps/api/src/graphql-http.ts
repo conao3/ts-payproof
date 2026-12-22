@@ -18,8 +18,12 @@ export function createGraphQLRoutes(store: GraphQLStore, config: Config) {
   app.use(route, async (c, next) => {
     c.header("Cache-Control", "no-store")
     c.header("X-Content-Type-Options", "nosniff")
+    if (c.req.method !== "POST") return c.json({ error: "Method not allowed" }, 405)
+    const fetchSite = c.req.header("sec-fetch-site")
+    if (fetchSite && fetchSite !== "same-origin")
+      return c.json({ error: "Cross-site requests are not allowed" }, 403)
     const origin = c.req.header("origin")
-    if (origin && origin !== url.origin) return c.json({ error: "Origin not allowed" }, 403)
+    if (!origin || origin !== url.origin) return c.json({ error: "Origin not allowed" }, 403)
     return await next()
   })
   // Allow for JSON escaping of a 30,000-character email plus normal operation overhead.
@@ -34,7 +38,7 @@ export function createGraphQLRoutes(store: GraphQLStore, config: Config) {
     typeDefs,
     resolvers: createResolvers(store, config),
     includeStacktraceInErrorResponses: false,
-    introspection: true,
+    introspection: process.env.NODE_ENV !== "production",
     formatError(formatted, error) {
       const original = unwrapResolverError(error)
       if (original instanceof PayProofError) {
@@ -69,6 +73,6 @@ export function createGraphQLRoutes(store: GraphQLStore, config: Config) {
       },
     }),
   })
-  app.on(["GET", "POST"], route, preserveHonoHeaders(handler))
+  app.post(route, preserveHonoHeaders(handler))
   return { app, server }
 }

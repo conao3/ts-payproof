@@ -1,4 +1,5 @@
 import * as z from "zod"
+import { PayProofError } from "../../../packages/core/src/errors.ts"
 import type { Actor, Invoice } from "../../../packages/core/src/model.ts"
 import { accountChanged, paymentHash } from "../../../packages/core/src/model.ts"
 import type { VoiceAnswer, VoiceEvidence } from "../../../packages/core/src/voice.ts"
@@ -11,12 +12,12 @@ export type VoiceStore = Pick<Store, "principal" | "get">
 
 export async function authorizedInvoice(store: VoiceStore, actor: Actor, id: string) {
   if (!["operator", "approver"].includes(actor.role))
-    throw new Error("Voice questions require an authenticated human identity")
+    throw new PayProofError("FORBIDDEN", "Voice questions require an authenticated human identity")
   const principal = await store.principal(actor)
   if (!principal.enabled || principal.tenant !== actor.tenant || principal.role !== actor.role)
-    throw new Error("This identity is disabled or unavailable")
+    throw new PayProofError("FORBIDDEN", "This identity is disabled or unavailable")
   const invoice = await store.get(actor, id)
-  if (invoice.tenant !== actor.tenant) throw new Error("Invoice not found")
+  if (invoice.tenant !== actor.tenant) throw new PayProofError("NOT_FOUND", "Invoice not found")
   return invoice
 }
 
@@ -203,7 +204,11 @@ export async function answerVoiceQuestion(
   const answer = parsedAnswer.data
   const evidenceIds = new Set(answer.evidenceIds)
   if (answer.evidenceIds.some((id) => !evidence.some((item) => item.id === id)))
-    throw new Error("The explanation cited evidence outside this invoice")
+    throw new VoiceResponseError(
+      "explanation",
+      "invalid_evidence",
+      "The explanation cited evidence outside this invoice",
+    )
   async function recheck() {
     const latest = await authorizedInvoice(store, actor, invoiceId)
     if (
@@ -211,7 +216,10 @@ export async function answerVoiceQuestion(
       latest.updatedAt !== invoice.updatedAt ||
       latest.events.length !== invoice.events.length
     )
-      throw new Error("This invoice changed while answering. Ask again for current evidence")
+      throw new PayProofError(
+        "CONFLICT",
+        "This invoice changed while answering. Ask again for current evidence",
+      )
   }
   await recheck()
   let audioBase64: string | null = null
@@ -219,8 +227,8 @@ export async function answerVoiceQuestion(
   if (voiceStatus(config).speech) {
     try {
       audioBase64 = await speech.speak(answer.answer)
-    } catch (error) {
-      speechError = error instanceof Error ? error.message : "Speech playback is unavailable"
+    } catch {
+      speechError = "Speech playback is temporarily unavailable"
     }
   }
   await recheck()

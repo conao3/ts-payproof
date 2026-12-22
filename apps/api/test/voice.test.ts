@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vite-plus/test"
 import { Hono } from "hono"
+import { PayProofError } from "../../../packages/core/src/errors.ts"
 import type { Actor, Invoice } from "../../../packages/core/src/model.ts"
 import type { Config } from "../src/config.ts"
 import { signSession } from "../src/auth.ts"
@@ -18,6 +19,7 @@ const config: Config = {
   OPERATOR_ACCESS_KEY: "test-only-operator",
   APPROVER_ACCESS_KEY: "test-only-approver",
   APP_ORIGIN: "https://app.example.test",
+  API_PORT: 4100,
 }
 const operator: Actor = { id: "operator", tenant: "maple", role: "operator" }
 const approver: Actor = { id: "approver", tenant: "maple", role: "approver" }
@@ -81,11 +83,12 @@ function fixture() {
   }
   let disabled = false
   const principal = vi.fn(async (actor: Actor) => {
-    if (disabled) throw new Error("This identity is disabled or unavailable")
+    if (disabled) throw new PayProofError("FORBIDDEN", "This identity is disabled or unavailable")
     return { ...actor, _id: actor.id, enabled: true, policyRevision: 1, fence: 0 }
   })
   const get = vi.fn(async (actor: Actor, id: string) => {
-    if (id !== invoice._id || actor.tenant !== invoice.tenant) throw new Error("Invoice not found")
+    if (id !== invoice._id || actor.tenant !== invoice.tenant)
+      throw new PayProofError("NOT_FOUND", "Invoice not found")
     return structuredClone(invoice)
   })
   return {
@@ -137,6 +140,7 @@ function request(actor: Actor | null, question = "Why is this held?", id = invoi
     method: "POST",
     headers: {
       "content-type": "application/json",
+      origin: config.APP_ORIGIN,
       ...(actor
         ? { cookie: `payproof_session=${signSession(actor, config.SESSION_SIGNING_KEY)}` }
         : {}),
@@ -145,7 +149,7 @@ function request(actor: Actor | null, question = "Why is this held?", id = invoi
   }
 }
 
-it("requires a signed session and rejects cross-origin requests before provider access", async () => {
+it("requires a signed session and rejects missing-origin or cross-origin requests before provider access", async () => {
   const { store } = fixture()
   const fetcher = vi.fn<typeof fetch>()
   const app = appFor(store, fetcher)
@@ -159,10 +163,30 @@ it("requires a signed session and rejects cross-origin requests before provider 
       })
     ).status,
   ).toBe(403)
+  expect(
+    (
+      await app.request("/api/voice/query", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: `payproof_session=${signSession(operator, config.SESSION_SIGNING_KEY)}`,
+        },
+        body: signed.body,
+      })
+    ).status,
+  ).toBe(403)
+  expect(
+    (
+      await app.request("/api/voice/query", {
+        ...signed,
+        headers: { ...signed.headers, "sec-fetch-site": "cross-site" },
+      })
+    ).status,
+  ).toBe(403)
   expect(fetcher).not.toHaveBeenCalled()
 })
 
-it("denies disabled identities and other tenants before STT or model access", async () => {
+it("denies disabled identities with 403 and other tenants with 404 before STT or model access", async () => {
   const fixture1 = fixture()
   const fetcher = vi.fn<typeof fetch>()
   fixture1.disable()
@@ -177,8 +201,20 @@ it("denies disabled identities and other tenants before STT or model access", as
         request({ ...operator, tenant: "other" }),
       )
     ).status,
-  ).toBe(403)
+  ).toBe(404)
   expect(fetcher).not.toHaveBeenCalled()
+})
+
+it("masks internal database or network error strings without misclassifying DNS failures as 403", async () => {
+  const { store } = fixture()
+  store.get.mockRejectedValueOnce(new Error("getaddrinfo ENOTFOUND cluster0.example.mongodb.net"))
+  const fetcher = vi.fn<typeof fetch>()
+  const response = await appFor(store, fetcher).request("/api/voice/query", request(operator))
+  expect(response.status).toBe(503)
+  const text = await response.text()
+  expect(JSON.parse(text)).toEqual({ error: "Voice questions are temporarily unavailable" })
+  expect(text).not.toContain("cluster0.example.mongodb.net")
+  expect(text).not.toContain("ENOTFOUND")
 })
 
 it("both authenticated human roles can read the same permitted invoice without writes", async () => {
@@ -251,22 +287,22 @@ it("rejects invented or other-invoice citations", async () => {
   ).rejects.toThrow("outside this invoice")
 })
 
-it("discards an answer if the invoice changes or the identity is revoked during the model call", async () => {
+it("discards an answer with HTTP 409 if the invoice changes or 403 if the identity is revoked during the model call", async () => {
   const first = fixture()
   const changed = vi.fn<typeof fetch>(async () => {
     first.invoice.revision++
     return completion()
   })
-  await expect(
-    answerVoiceQuestion(
-      first.store,
-      config,
-      operator,
-      invoiceId,
-      { question: "Who approved?" },
-      changed,
-    ),
-  ).rejects.toThrow("changed while answering")
+  const conflictResponse = await appFor(first.store, changed).request(
+    "/api/voice/query",
+    request(operator, "Who approved?"),
+  )
+  expect(conflictResponse.status).toBe(409)
+  expect(await conflictResponse.json()).toMatchObject({
+    code: "CONFLICT",
+    error: expect.stringContaining("changed while answering"),
+  })
+
   const second = fixture()
   const revoked = vi.fn<typeof fetch>(async () => {
     second.disable()
@@ -323,7 +359,10 @@ it("uses authenticated ElevenLabs multipart STT and MP3 TTS without giving eithe
   )
   const response = await appFor(store, fetcher, settings).request("/api/voice/query", {
     method: "POST",
-    headers: { cookie: `payproof_session=${signSession(operator, config.SESSION_SIGNING_KEY)}` },
+    headers: {
+      origin: config.APP_ORIGIN,
+      cookie: `payproof_session=${signSession(operator, config.SESSION_SIGNING_KEY)}`,
+    },
     body: form,
   })
   expect(response.status).toBe(200)
@@ -343,14 +382,14 @@ it("reports missing configuration and rejects oversized recordings without a pro
   expect(await status.json()).toMatchObject({ transcription: false, speech: false })
   const response = await app.request("/api/voice/query", {
     method: "POST",
-    headers: { ...cookie, "content-type": "audio/webm" },
+    headers: { ...cookie, origin: config.APP_ORIGIN, "content-type": "audio/webm" },
     body: new Uint8Array(2_100_001),
   })
   expect(response.status).toBe(413)
   expect(fetcher).not.toHaveBeenCalled()
 })
 
-it("retains the verified text answer if speech synthesis fails, and labels it unavailable", async () => {
+it("retains the verified text answer if speech synthesis fails without leaking provider status text", async () => {
   const { store } = fixture()
   const fetcher = vi.fn<typeof fetch>(async (url) =>
     requestUrl(url).includes("text-to-speech") ? new Response(null, { status: 503 }) : completion(),
@@ -364,7 +403,8 @@ it("retains the verified text answer if speech synthesis fails, and labels it un
     fetcher,
   )
   expect(answer.audioBase64).toBeNull()
-  expect(answer.speechError).toContain("HTTP 503")
+  expect(answer.speechError).toBe("Speech playback is temporarily unavailable")
+  expect(answer.speechError).not.toContain("HTTP 503")
   expect(answer.evidence.length).toBe(2)
   expect(invoiceEvidence(fixture().invoice)[0]!.detail).toContain("ending 7719")
 })
@@ -386,7 +426,10 @@ it("reports empty microphone transcription separately without calling the audit 
       ELEVENLABS_API_KEY: "test-private-voice-key",
     }).request("/api/voice/query", {
       method: "POST",
-      headers: { cookie: `payproof_session=${signSession(operator, config.SESSION_SIGNING_KEY)}` },
+      headers: {
+        origin: config.APP_ORIGIN,
+        cookie: `payproof_session=${signSession(operator, config.SESSION_SIGNING_KEY)}`,
+      },
       body: form,
     })
     expect(response.status).toBe(422)

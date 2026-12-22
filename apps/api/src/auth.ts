@@ -1,6 +1,9 @@
-import { createHmac, timingSafeEqual } from "node:crypto"
+import { createHmac } from "node:crypto"
 import * as z from "zod"
 import type { Actor } from "../../../packages/core/src/model.ts"
+import { equalSecret } from "../../../packages/core/src/secret.ts"
+
+export { equalSecret }
 
 const sessionSchema = z.object({
   id: z.string(),
@@ -8,11 +11,6 @@ const sessionSchema = z.object({
   role: z.enum(["operator", "approver"]),
   exp: z.number(),
 })
-export function equalSecret(a: string, b: string): boolean {
-  const aa = Buffer.from(a)
-  const bb = Buffer.from(b)
-  return aa.length === bb.length && timingSafeEqual(aa, bb)
-}
 export function signSession(actor: Actor, secret: string): string {
   const payload = Buffer.from(
     JSON.stringify({ ...actor, exp: Date.now() + 8 * 60 * 60 * 1000 }),

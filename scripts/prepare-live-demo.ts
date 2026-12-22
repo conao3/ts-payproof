@@ -11,7 +11,7 @@ export async function prepareLiveDemo({ unprocessed = false } = {}) {
   const config = readConfig()
   const started = performance.now()
   let cookie = ""
-  const endpoint = "http://127.0.0.1:4100/api/graphql"
+  const endpoint = `http://127.0.0.1:${config.API_PORT}/api/graphql`
   async function request(query: string, variables: unknown) {
     const response = await fetch(endpoint, {
       method: "POST",

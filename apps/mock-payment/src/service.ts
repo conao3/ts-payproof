@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto"
 import { MongoServerError, type Db } from "mongodb"
 import * as z from "zod"
-import { amountCentsSchema, type Payment } from "../../../packages/core/src/model.ts"
+import { PayProofError } from "../../../packages/core/src/errors.ts"
+import { accountSchema, amountCentsSchema, type Payment } from "../../../packages/core/src/model.ts"
 
 export const paymentInputSchema = z.object({
   tenant: z.string().min(1).max(100),
@@ -10,7 +11,7 @@ export const paymentInputSchema = z.object({
   payloadHash: z.string().regex(/^[0-9a-f]{64}$/),
   amountCents: amountCentsSchema,
   currency: z.literal("CAD"),
-  beneficiaryAccount: z.string().min(6).max(100),
+  beneficiaryAccount: accountSchema,
 })
 export type PaymentInput = z.infer<typeof paymentInputSchema>
 export function samePayment(existing: Payment, input: PaymentInput): boolean {
@@ -24,17 +25,61 @@ export function samePayment(existing: Payment, input: PaymentInput): boolean {
     existing.beneficiaryAccount === input.beneficiaryAccount
   )
 }
+
+export async function initializePaymentDatabase(db: Db): Promise<void> {
+  if (!(await db.listCollections({ name: "mock_payments" }).hasNext()))
+    await db.createCollection("mock_payments")
+  await db.command({
+    collMod: "mock_payments",
+    validator: {
+      $jsonSchema: {
+        bsonType: "object",
+        required: [
+          "tenant",
+          "operationId",
+          "invoiceId",
+          "payloadHash",
+          "amountCents",
+          "currency",
+          "beneficiaryAccount",
+          "receipt",
+          "recordedAt",
+        ],
+        properties: {
+          tenant: { bsonType: "string" },
+          operationId: { bsonType: "string" },
+          invoiceId: { bsonType: "string" },
+          payloadHash: { bsonType: "string" },
+          amountCents: { bsonType: "number", minimum: 1 },
+          currency: { enum: ["CAD"] },
+          beneficiaryAccount: { bsonType: "string" },
+          receipt: { bsonType: "string" },
+          recordedAt: { bsonType: "string" },
+        },
+      },
+    },
+    validationLevel: "strict",
+    validationAction: "error",
+  })
+  await db.collection("mock_payments").createIndex({ invoiceId: 1 })
+}
+
 export function createPaymentService(db: Db) {
   const payments = db.collection<Payment>("mock_payments")
   async function find(tenant: string, operationId: string): Promise<Payment | null> {
     return payments.findOne({ _id: `${tenant}:${operationId}`, tenant })
   }
   async function record(raw: unknown): Promise<Payment> {
-    const input = paymentInputSchema.parse(raw)
+    const parsed = paymentInputSchema.safeParse(raw)
+    if (!parsed.success) throw new PayProofError("BAD_USER_INPUT", "Invalid payment instruction")
+    const input = parsed.data
     const previous = await find(input.tenant, input.operationId)
     if (previous) {
       if (!samePayment(previous, input))
-        throw new Error("Operation ID is already bound to different payment details")
+        throw new PayProofError(
+          "CONFLICT",
+          "Operation ID is already bound to different payment details",
+        )
       return previous
     }
     const payment: Payment = {
@@ -51,9 +96,12 @@ export function createPaymentService(db: Db) {
         const concurrent = await find(input.tenant, input.operationId)
         if (concurrent) {
           if (!samePayment(concurrent, input))
-            throw new Error("Operation ID is already bound to different payment details", {
-              cause: error,
-            })
+            throw new PayProofError(
+              "CONFLICT",
+              "Operation ID is already bound to different payment details",
+              undefined,
+              { cause: error },
+            )
           return concurrent
         }
       }

@@ -4,6 +4,7 @@ import type { Db, MongoClient } from "mongodb"
 import type { Config } from "../src/config.ts"
 import type { GraphQLStore } from "../src/graphql.ts"
 import { createGraphQLRoutes } from "../src/graphql-http.ts"
+import { createApiApp } from "../src/index.ts"
 import { createStore } from "../src/store.ts"
 import { PayProofError } from "../../../packages/core/src/errors.ts"
 import { digest, type Actor, type Invoice, type Vendor } from "../../../packages/core/src/model.ts"
@@ -20,6 +21,7 @@ const config: Config = {
   OPERATOR_ACCESS_KEY: "synthetic-operator-access-key",
   APPROVER_ACCESS_KEY: "synthetic-approver-access-key",
   APP_ORIGIN: "https://app.example.test",
+  API_PORT: 4100,
 }
 const id = "53a72c45-9b01-4e92-8847-cd4ad344a824"
 const email = "Synthetic invoice from supplier.example for 1.01 CAD"
@@ -388,4 +390,80 @@ it("rejects oversized GraphQL bodies before executing a resolver", async () => {
   expect(response.status).toBe(413)
   expect(store.principal).not.toHaveBeenCalled()
   expect(store.submit).not.toHaveBeenCalled()
+})
+
+it("rejects missing Origin, cross-site Sec-Fetch-Site, GET requests, and disables production introspection", async () => {
+  const missingOrigin = await app.request("/api/graphql", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ query: "query { viewer { id } }" }),
+  })
+  expect(missingOrigin.status).toBe(403)
+
+  const crossSiteFetch = await app.request("/api/graphql", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      origin: config.APP_ORIGIN,
+      "sec-fetch-site": "cross-site",
+    },
+    body: JSON.stringify({ query: "query { viewer { id } }" }),
+  })
+  expect(crossSiteFetch.status).toBe(403)
+
+  const getMethod = await app.request("/api/graphql?query=%7Bviewer%7Bid%7D%7D", {
+    method: "GET",
+    headers: { origin: config.APP_ORIGIN },
+  })
+  expect(getMethod.status).toBe(405)
+
+  const previousNodeEnv = process.env.NODE_ENV
+  process.env.NODE_ENV = "production"
+  const prodRoutes = createGraphQLRoutes(store, config)
+  const prodApp = new Hono()
+  prodApp.route("/", prodRoutes.app)
+  try {
+    const introspection = await graph(
+      "query { __schema { queryType { name } } }",
+      {},
+      undefined,
+      prodApp,
+    )
+    expect(await introspection.json()).toMatchObject({
+      errors: [expect.objectContaining({ message: expect.stringMatching(/introspection/i) })],
+    })
+  } finally {
+    process.env.NODE_ENV = previousNodeEnv
+    await prodRoutes.server.stop()
+  }
+})
+
+it("applies global security headers, returns JSON 404 for unknown /api/* routes, and handles /health failures safely", async () => {
+  const ping = vi
+    .fn<() => Promise<{ ok: number }>>()
+    .mockResolvedValueOnce({ ok: 1 })
+    .mockRejectedValueOnce(new Error("mongodb+srv://secret-user:pw@cluster0.example.mongodb.net"))
+  const api = createApiApp(store, { command: ping }, config)
+  try {
+    const okHealth = await api.app.request("/health")
+    expect(okHealth.status).toBe(200)
+    expect(okHealth.headers.get("content-security-policy")).toContain("frame-ancestors 'none'")
+    expect(okHealth.headers.get("x-frame-options")).toBe("DENY")
+    expect(okHealth.headers.get("x-content-type-options")).toBe("nosniff")
+    expect(okHealth.headers.get("referrer-policy")).toBe("no-referrer")
+    expect(await okHealth.json()).toMatchObject({ ready: true })
+
+    const failedHealth = await api.app.request("/health")
+    expect(failedHealth.status).toBe(503)
+    const failedText = await failedHealth.text()
+    expect(JSON.parse(failedText)).toEqual({ ready: false })
+    expect(failedText).not.toContain("cluster0.example.mongodb.net")
+
+    const unknownApi = await api.app.request("/api/unknown-endpoint")
+    expect(unknownApi.status).toBe(404)
+    expect(unknownApi.headers.get("content-type")).toContain("application/json")
+    expect(await unknownApi.json()).toEqual({ error: "Not found" })
+  } finally {
+    await api.server.stop()
+  }
 })
