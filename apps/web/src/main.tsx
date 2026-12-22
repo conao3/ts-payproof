@@ -770,9 +770,9 @@ function Workspace({
                       </div>
                       <p>{e.reason}</p>
                       <span className="event-actor">
-                        {e.actor.endsWith("-agent")
+                        {e.actorRole === "agent"
                           ? "PayProof agent"
-                          : e.actor.endsWith("-approver")
+                          : e.actorRole === "approver"
                             ? "Payment approver"
                             : "Finance operator"}{" "}
                         / revision {e.revision}

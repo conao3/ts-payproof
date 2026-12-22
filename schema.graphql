@@ -20,10 +20,16 @@ type Proposal {
   beneficiaryAccount: String!
   reason: String!
 }
+enum Role {
+  operator
+  approver
+  agent
+}
 type AuditEvent {
   id: ID!
   at: String!
   actor: String!
+  actorRole: Role!
   kind: String!
   reason: String!
   revision: Int!

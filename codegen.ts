@@ -6,6 +6,7 @@ export default {
       plugins: ["typescript", "typescript-resolvers"],
       config: {
         useTypeImports: true,
+        enumsAsTypes: true,
         contextType: "../graphql.ts#GraphQLContext",
         mappers: {
           Invoice: "../../../../packages/core/src/model.ts#Invoice",
@@ -18,7 +19,7 @@ export default {
       documents: "apps/web/src/graphql/operations.graphql",
       preset: "client",
       presetConfig: { fragmentMasking: { unmaskFunctionName: "getFragmentData" } },
-      config: { useTypeImports: true },
+      config: { useTypeImports: true, enumsAsTypes: true },
     },
   },
 } satisfies CodegenConfig

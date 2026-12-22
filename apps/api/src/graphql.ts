@@ -6,6 +6,7 @@ import {
   accountSchema,
   amountCentsSchema,
   paymentHash,
+  tenantOrganizationName,
 } from "../../../packages/core/src/model.ts"
 import { PayProofError } from "../../../packages/core/src/errors.ts"
 import type { Resolvers } from "./generated/resolvers.ts"
@@ -44,7 +45,7 @@ const revision = (value: number) =>
 const viewer = (actor: Actor) => ({
   id: actor.id,
   role: actor.role,
-  organization: "Maple Ridge Construction",
+  organization: tenantOrganizationName(actor.tenant),
 })
 export type GraphQLStore = Omit<Store, "db" | "accountChanged">
 export function createResolvers(store: GraphQLStore, config: Config): Resolvers {

@@ -73,6 +73,7 @@ function fixture() {
       {
         id: "hold-event",
         actor: "agent",
+        actorRole: "agent",
         kind: "BANK_CHANGE_BLOCKED",
         reason: "Destination changed; human verification required",
         revision: 2,
@@ -507,4 +508,30 @@ it("records security denials when voice requests fail authentication or authoriz
   const disabled = await app.request("/api/voice/query", request(operator))
   expect(disabled.status).toBe(403)
   expect(onDeny).toHaveBeenCalledWith(operator, null, "This identity is disabled or unavailable")
+})
+
+it("formats unextracted amounts cleanly and reports omitted timeline events above 40 entries", () => {
+  const { invoice } = fixture()
+  const unextracted: Invoice = { ...invoice, status: "received", proposal: null, vendor: null }
+  const statusDetail = invoiceEvidence(unextracted)[0]!.detail
+  expect(statusDetail).toContain("Amount not extracted.")
+  expect(statusDetail).not.toContain("Amount not extracted CAD")
+
+  const manyEvents: Invoice = {
+    ...invoice,
+    events: Array.from({ length: 45 }, (_, index) => ({
+      id: `ev-${index}`,
+      actor: "usr_01",
+      actorRole: "operator" as const,
+      kind: "SUPPLIER_LOOKUP",
+      reason: `Step ${index}`,
+      revision: 2,
+      at: "2026-11-14T15:00:00.000Z",
+    })),
+  }
+  const capped = invoiceEvidence(manyEvents)
+  expect(capped[0]!.detail).toContain(
+    "Showing the latest 40 of 45 timeline events (5 earlier events omitted).",
+  )
+  expect(capped.filter((item) => item.id.startsWith("ev-"))).toHaveLength(40)
 })

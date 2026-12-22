@@ -268,6 +268,7 @@ describe("real HTTP agent tool protocol with a controlled provider", () => {
       "invoice",
       "SUPPLIER_LOOKUP",
       expect.stringContaining("No saved supplier matched"),
+      { status: "extracting", revision: 0 },
     )
     expect(toolReply).toContain("No matching supplier")
     expect(store.propose).not.toHaveBeenCalled()
@@ -319,5 +320,46 @@ describe("real HTTP agent tool protocol with a controlled provider", () => {
       0,
       "Agent reached its tool-call limit without a valid proposal",
     )
+  })
+  it("rejects completions returning multiple tool calls in a single turn", async () => {
+    server.use(
+      http.post("https://llm.example.test/v1/chat/completions", () =>
+        HttpResponse.json({
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  {
+                    id: "tool-1",
+                    type: "function",
+                    function: {
+                      name: "lookup_supplier",
+                      arguments: JSON.stringify({ name: "Cedar" }),
+                    },
+                  },
+                  {
+                    id: "tool-2",
+                    type: "function",
+                    function: {
+                      name: "request_payment",
+                      arguments: JSON.stringify(proposal),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      ),
+    )
+    const { store } = fixture()
+    await expect(runAgent(store, config, operator, "invoice", 0)).rejects.toMatchObject({
+      code: "AGENT_OUTPUT_INVALID",
+    })
+    expect(store.lookupVendor).not.toHaveBeenCalled()
+    expect(store.propose).not.toHaveBeenCalled()
+    expect(store.extractionFailed).toHaveBeenCalled()
   })
 })

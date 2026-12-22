@@ -5,6 +5,7 @@ import {
   assertDispatchable,
   paymentHash,
   proposalSchema,
+  tenantOrganizationName,
   type Actor,
   type Invoice,
 } from "../src/model.ts"
@@ -139,5 +140,30 @@ describe("payment authority is bound to the actual instruction", () => {
     expect(proposalSchema.safeParse({ ...valid, additionalField: "unexpected" }).success).toBe(
       false,
     )
+  })
+  it("distinguishes awaiting_verification from non-approvable statuses and normalizes NFKC accounts", () => {
+    const unverified = invoice()
+    expect(() => assertCanApprove(unverified, approver, paymentHash(unverified))).toThrow(
+      "Independent verification with the saved contact is required",
+    )
+    const received = { ...unverified, status: "received" as const }
+    expect(() => assertCanApprove(received, approver, paymentHash(received))).toThrow(
+      "Invoice is not awaiting approval",
+    )
+
+    const fullWidth = proposalSchema.parse({
+      ...unverified.proposal!,
+      beneficiaryAccount: " ｃａ-ｄｅｍｏ-００１-００４２ ",
+    })
+    expect(fullWidth.beneficiaryAccount).toBe("CA-DEMO-001-0042")
+    expect(
+      accountChanged({
+        ...unverified,
+        proposal: fullWidth,
+        vendor: { ...unverified.vendor!, account: " ca-demo-001-0042 " },
+      }),
+    ).toBe(false)
+    expect(tenantOrganizationName("maple-ridge")).toBe("Maple Ridge Construction")
+    expect(tenantOrganizationName("cedar-builders")).toBe("Cedar Builders")
   })
 })

@@ -24,15 +24,20 @@ export async function authorizedInvoice(store: VoiceStore, actor: Actor, id: str
 export function invoiceEvidence(invoice: Invoice): VoiceEvidence[] {
   const hash = invoice.proposal && invoice.vendor ? paymentHash(invoice) : null
   const amount = invoice.proposal
-    ? new Intl.NumberFormat("en-CA", { style: "currency", currency: "CAD" }).format(
+    ? `${new Intl.NumberFormat("en-CA", { style: "currency", currency: "CAD" }).format(
         invoice.proposal.amountCents / 100,
-      )
+      )} CAD`
     : "Amount not extracted"
+  const omittedEvents = Math.max(0, invoice.events.length - 40)
+  const omissionNote =
+    omittedEvents > 0
+      ? ` Showing the latest 40 of ${invoice.events.length} timeline events (${omittedEvents} earlier events omitted).`
+      : ""
   const evidence: VoiceEvidence[] = [
     {
       id: "status",
       label: "Current invoice state",
-      detail: `${invoice.proposal?.invoiceNumber ?? "Invoice awaiting extraction"}: ${invoice.status.replaceAll("_", " ")}. ${amount} CAD. Saved account ending ${invoice.vendor?.account.slice(-4) ?? "unknown"}; requested ending ${invoice.proposal?.beneficiaryAccount.slice(-4) ?? "unknown"}. ${accountChanged(invoice) ? "Destination changed." : "No destination change detected in extracted details."} Approval ${hash && invoice.approval?.payloadHash === hash ? "matches this revision" : "is absent or does not match this revision"}. Independent verification ${hash && invoice.verification?.payloadHash === hash ? "matches this revision" : "is absent or does not match this revision"}. Policy revision ${invoice.policyRevision}.`,
+      detail: `${invoice.proposal?.invoiceNumber ?? "Invoice awaiting extraction"}: ${invoice.status.replaceAll("_", " ")}. ${amount}. Saved account ending ${invoice.vendor?.account.slice(-4) ?? "unknown"}; requested ending ${invoice.proposal?.beneficiaryAccount.slice(-4) ?? "unknown"}. ${accountChanged(invoice) ? "Destination changed." : "No destination change detected in extracted details."} Approval ${hash && invoice.approval?.payloadHash === hash ? "matches this revision" : "is absent or does not match this revision"}. Independent verification ${hash && invoice.verification?.payloadHash === hash ? "matches this revision" : "is absent or does not match this revision"}. Policy revision ${invoice.policyRevision}.${omissionNote}`,
       revision: invoice.revision,
       at: invoice.updatedAt,
     },

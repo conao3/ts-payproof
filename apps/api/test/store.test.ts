@@ -79,7 +79,15 @@ function fixture() {
   }
   const collections = {
     invoices,
-    vendors: { findOne: vi.fn(async () => vendor) },
+    vendors: {
+      findOne: vi.fn<(_filter?: unknown) => Promise<Vendor | null>>(async () => vendor),
+      find: vi.fn<
+        (_filter?: unknown) => { sort: () => { limit: () => { toArray: () => Promise<Vendor[]> } } }
+      >(() => ({
+        sort: () => ({ limit: () => ({ toArray: async () => [vendor] }) }),
+      })),
+      updateOne: vi.fn(async () => ({ matchedCount: 1 })),
+    },
     principals: {
       findOne: vi.fn(async ({ _id }: { _id: string }) => ({
         ...(_id === operator.id ? operator : _id === approver.id ? approver : agent),
@@ -88,6 +96,7 @@ function fixture() {
         policyRevision: 1,
         fence: 0,
       })),
+      updateOne: vi.fn(async () => ({ matchedCount: 1 })),
     },
     security_events: securityEvents,
   }
@@ -101,7 +110,7 @@ function fixture() {
   const client = {
     withSession: (fn: (value: typeof session) => unknown) => fn(session),
   } as unknown as MongoClient
-  return { store: createStore(client, db), invoices, securityEvents }
+  return { store: createStore(client, db), invoices, securityEvents, collections }
 }
 
 it("turns uniqueness conflicts into a stable duplicate error without driver details", async () => {
@@ -247,4 +256,165 @@ it("refuses finishDispatch when a concurrent reload is not confirmed paid for th
   invoices.findOneAndUpdate.mockResolvedValueOnce(null)
   invoices.findOne.mockResolvedValueOnce(concurrentlyPaid)
   await expect(store.finishDispatch(agent, dispatching, payment)).resolves.toEqual(concurrentlyPaid)
+})
+
+it("resyncs latest vendor and policy revisions during revise so verify, approve, and claimDispatch recover", async () => {
+  const { store, invoices, collections } = fixture()
+  const changedProposal: Proposal = { ...proposal, beneficiaryAccount: "CA-DEMO-999-7719" }
+  let state: Invoice = {
+    ...invoice(1, "approved"),
+    proposal: changedProposal,
+    vendor,
+    policyRevision: 1,
+  }
+  state.verification = {
+    actorId: approver.id,
+    at: state.createdAt,
+    contactRef: vendor.contactRef,
+    evidence: "Confirmed earlier vendor revision with saved supplier phone",
+    payloadHash: paymentHash(state),
+  }
+  state.approval = {
+    actorId: approver.id,
+    at: state.createdAt,
+    payloadHash: paymentHash(state),
+  }
+
+  const updatedVendor: Vendor = { ...vendor, revision: 2 }
+  collections.vendors.findOne.mockImplementation(async () => updatedVendor)
+  collections.principals.findOne.mockImplementation(async ({ _id }: { _id: string }) => ({
+    ...(_id === operator.id ? operator : _id === approver.id ? approver : agent),
+    _id,
+    enabled: true,
+    policyRevision: 2,
+    fence: 0,
+  }))
+  invoices.findOne.mockImplementation(async () => structuredClone(state))
+  invoices.findOneAndUpdate.mockImplementation(
+    async (
+      _filter: unknown,
+      update: {
+        $set?: Partial<Invoice>
+        $push?: { events?: Invoice["events"][number] }
+      },
+    ) => {
+      state = {
+        ...state,
+        ...update.$set,
+        events: update.$push?.events ? [...state.events, update.$push.events] : state.events,
+      }
+      return structuredClone(state)
+    },
+  )
+
+  await expect(store.claimDispatch(agent, state._id, state.revision)).rejects.toMatchObject({
+    code: "CONFLICT",
+  })
+
+  const revised = await store.revise(
+    operator,
+    state._id,
+    state.revision,
+    490000,
+    changedProposal.beneficiaryAccount,
+  )
+  expect(revised.vendor?.revision).toBe(2)
+  expect(revised.policyRevision).toBe(2)
+  expect(revised.status).toBe("awaiting_verification")
+  expect(revised.events.at(-1)?.actorRole).toBe("operator")
+
+  const verified = await store.verify(
+    approver,
+    revised._id,
+    revised.revision,
+    updatedVendor.contactRef,
+    "Re-verified updated supplier record with saved phone contact",
+  )
+  expect(verified.status).toBe("awaiting_approval")
+
+  await expect(
+    store.approve(approver, verified._id, verified.revision - 1, paymentHash(verified)),
+  ).rejects.toMatchObject({
+    code: "CONFLICT",
+    message: expect.stringContaining("revision changed"),
+  })
+
+  const approved = await store.approve(
+    approver,
+    verified._id,
+    verified.revision,
+    paymentHash(verified),
+  )
+  expect(approved.status).toBe("approved")
+
+  const dispatched = await store.claimDispatch(agent, approved._id, approved.revision)
+  expect(dispatched.status).toBe("dispatching")
+  expect(dispatched.operationId).toBeTruthy()
+})
+
+it("rejects unchanged revise calls without invalidating existing approval", async () => {
+  const { store, invoices } = fixture()
+  const existing: Invoice = {
+    ...invoice(1, "approved"),
+    proposal,
+    vendor,
+    policyRevision: 1,
+  }
+  existing.approval = {
+    actorId: approver.id,
+    at: existing.createdAt,
+    payloadHash: paymentHash(existing),
+  }
+  invoices.findOne.mockResolvedValueOnce(existing)
+  await expect(
+    store.revise(operator, existing._id, 1, proposal.amountCents, " ca-demo-001-0001 "),
+  ).rejects.toMatchObject({
+    code: "BAD_USER_INPUT",
+  })
+  expect(invoices.findOneAndUpdate).not.toHaveBeenCalled()
+})
+
+it("disambiguates supplier lookups and rejects blank, 1-char, or multi-vendor partial matches", async () => {
+  const { store, collections } = fixture()
+  expect(await store.lookupVendor(agent, "   ")).toBeNull()
+  expect(await store.lookupVendor(agent, "e")).toBeNull()
+  expect(collections.vendors.findOne).not.toHaveBeenCalled()
+
+  collections.vendors.findOne.mockResolvedValueOnce(vendor)
+  expect(await store.lookupVendor(agent, "sample supplier")).toEqual(vendor)
+
+  collections.vendors.findOne.mockResolvedValueOnce(null)
+  collections.vendors.find.mockReturnValueOnce({
+    sort: () => ({
+      limit: () => ({
+        toArray: async () => [
+          vendor,
+          { ...vendor, _id: "sample-plumbing", name: "Sample Plumbing" },
+        ],
+      }),
+    }),
+  })
+  expect(await store.lookupVendor(agent, "Sample")).toBeNull()
+
+  collections.vendors.findOne.mockResolvedValueOnce(null)
+  collections.vendors.find.mockReturnValueOnce({
+    sort: () => ({
+      limit: () => ({
+        toArray: async () => [vendor],
+      }),
+    }),
+  })
+  expect(await store.lookupVendor(agent, "Sample")).toEqual(vendor)
+})
+
+it("prevents store.audit from appending extraction events to an already cancelled invoice", async () => {
+  const { store, invoices } = fixture()
+  invoices.findOne.mockResolvedValueOnce(invoice(1, "cancelled"))
+  await expect(
+    store.audit(agent, "synthetic-invoice", "SUPPLIER_LOOKUP", "Late lookup", {
+      status: "extracting",
+      revision: 1,
+    }),
+  ).rejects.toMatchObject({ code: "CONFLICT" })
+  expect(invoices.updateOne).not.toHaveBeenCalled()
 })

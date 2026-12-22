@@ -6,8 +6,7 @@ import { MAX_PAYMENT_CENTS } from "./money.ts"
 const canonicalIdentifier = (minimum: number) =>
   z
     .string()
-    .trim()
-    .transform((value) => value.toUpperCase())
+    .transform((value) => value.normalize("NFKC").trim().toUpperCase())
     .pipe(
       z
         .string()
@@ -18,6 +17,26 @@ const canonicalIdentifier = (minimum: number) =>
 
 export const amountCentsSchema = z.number().int().positive().max(MAX_PAYMENT_CENTS)
 export const accountSchema = canonicalIdentifier(6)
+
+export function normalizeAccount(account: string): string {
+  const parsed = accountSchema.safeParse(account)
+  return parsed.success ? parsed.data : account.normalize("NFKC").trim().toUpperCase()
+}
+
+const TENANT_ORGANIZATIONS: Record<string, string> = {
+  "maple-ridge": "Maple Ridge Construction",
+}
+
+export function tenantOrganizationName(tenant: string): string {
+  const known = TENANT_ORGANIZATIONS[tenant]
+  if (known) return known
+  const words = tenant
+    .trim()
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((word) => word[0]!.toUpperCase() + word.slice(1))
+  return words.length > 0 ? words.join(" ") : "Organization"
+}
 
 export const proposalSchema = z.strictObject({
   vendorId: z.string().min(1).max(100),
@@ -51,6 +70,7 @@ export type AuditEvent = {
   id: string
   at: string
   actor: string
+  actorRole: Role
   kind: string
   reason: string
   revision: number
@@ -130,7 +150,7 @@ export function paymentHash(invoice: Invoice): string {
     invoice.proposal.invoiceNumber,
     invoice.proposal.amountCents,
     invoice.proposal.currency,
-    invoice.proposal.beneficiaryAccount,
+    normalizeAccount(invoice.proposal.beneficiaryAccount),
     invoice.policyRevision,
   ])
 }
@@ -139,7 +159,8 @@ export function accountChanged(invoice: Invoice): boolean {
   return Boolean(
     invoice.proposal &&
     invoice.vendor &&
-    invoice.proposal.beneficiaryAccount !== invoice.vendor.account,
+    normalizeAccount(invoice.proposal.beneficiaryAccount) !==
+      normalizeAccount(invoice.vendor.account),
   )
 }
 
@@ -151,7 +172,12 @@ export function assertRole(actor: Actor, roles: Role[]): void {
 export function assertCanApprove(invoice: Invoice, actor: Actor, expectedHash: string): string {
   assertRole(actor, ["approver"])
   if (actor.tenant !== invoice.tenant) throw new PayProofError("NOT_FOUND", "Invoice not found")
-  if (!["awaiting_verification", "awaiting_approval"].includes(invoice.status))
+  if (invoice.status === "awaiting_verification")
+    throw new PayProofError(
+      "CONFLICT",
+      "Independent verification with the saved contact is required",
+    )
+  if (invoice.status !== "awaiting_approval")
     throw new PayProofError("CONFLICT", "Invoice is not awaiting approval")
   const hash = paymentHash(invoice)
   if (expectedHash !== hash)

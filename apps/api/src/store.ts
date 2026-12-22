@@ -27,7 +27,15 @@ export const demoTenant = "maple-ridge"
 export const MAX_INVOICE_DENIALS = 10
 export const SECURITY_EVENT_TTL_SECONDS = 90 * 24 * 60 * 60
 export function event(actor: Actor, kind: string, reason: string, revision: number): AuditEvent {
-  return { id: randomUUID(), at: new Date().toISOString(), actor: actor.id, kind, reason, revision }
+  return {
+    id: randomUUID(),
+    at: new Date().toISOString(),
+    actor: actor.id,
+    actorRole: actor.role,
+    kind,
+    reason,
+    revision,
+  }
 }
 
 export async function initializeDatabase(db: Db): Promise<void> {
@@ -64,6 +72,7 @@ export async function initializeDatabase(db: Db): Promise<void> {
     validationAction: "error",
   })
   await db.collection("invoices").createIndex({ tenant: 1, submissionKey: 1 }, { unique: true })
+  await db.collection("invoices").createIndex({ tenant: 1, createdAt: -1, _id: -1 })
   await db
     .collection("invoices")
     .createIndex(
@@ -107,7 +116,7 @@ export async function seedDatabase(db: Db): Promise<void> {
       _id: "cedar-supply",
       tenant: demoTenant,
       name: "Cedar Supply Co.",
-      account: "CA-DEMO-001-0042",
+      account: accountSchema.parse("CA-DEMO-001-0042"),
       contactRef: "cedar-finance",
       contactName: "Alex Chen / Accounts",
       contactPhone: "+1 (416) 555-0142",
@@ -118,7 +127,7 @@ export async function seedDatabase(db: Db): Promise<void> {
       _id: "northline-electric",
       tenant: demoTenant,
       name: "Northline Electric",
-      account: "CA-DEMO-002-0086",
+      account: accountSchema.parse("CA-DEMO-002-0086"),
       contactRef: "northline-finance",
       contactName: "Sam Patel / Office",
       contactPhone: "+1 (416) 555-0186",
@@ -248,31 +257,60 @@ export function createStore(client: MongoClient, db: Db) {
       )
     return updated
   }
-  async function lookupVendor(actor: Actor, name: string): Promise<Vendor | null> {
+  async function lookupVendor(actor: Actor, rawName: string): Promise<Vendor | null> {
     await principal(actor)
+    const name = rawName.normalize("NFKC").trim()
+    if (name.length < 2) return null
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-    return vendors.findOne({
+    const exact = await vendors.findOne({
       tenant: actor.tenant,
-      $or: [{ _id: name }, { name: { $regex: escaped, $options: "i" } }],
+      $or: [{ _id: name }, { name: { $regex: `^${escaped}$`, $options: "i" } }],
     })
+    if (exact) return exact
+    const partial = await vendors
+      .find({ tenant: actor.tenant, name: { $regex: escaped, $options: "i" } })
+      .sort({ _id: 1 })
+      .limit(2)
+      .toArray()
+    return partial.length === 1 ? (partial[0] ?? null) : null
   }
-  async function audit(actor: Actor, id: string, kind: string, reason: string): Promise<void> {
+  async function audit(
+    actor: Actor,
+    id: string,
+    kind: string,
+    reason: string,
+    expected?: { status?: Invoice["status"]; revision?: number },
+  ): Promise<void> {
     const current = await get(actor, id)
-    await invoices.updateOne(
-      { _id: id, tenant: actor.tenant },
-      { $push: { events: event(actor, kind, reason, current.revision) } },
+    if (
+      (expected?.status !== undefined && current.status !== expected.status) ||
+      (expected?.revision !== undefined && current.revision !== expected.revision)
     )
+      throw new PayProofError("CONFLICT", "Invoice state changed while recording audit event")
+    const targetRevision = expected?.revision ?? current.revision
+    const result = await invoices.updateOne(
+      {
+        _id: id,
+        tenant: actor.tenant,
+        revision: targetRevision,
+        ...(expected?.status !== undefined ? { status: expected.status } : {}),
+      },
+      { $push: { events: event(actor, kind, reason, targetRevision) } },
+    )
+    if (expected && result.matchedCount === 0)
+      throw new PayProofError("CONFLICT", "Invoice state changed while recording audit event")
   }
   async function propose(actor: Actor, id: string, rawProposal: Proposal): Promise<Invoice> {
     assertRole(actor, ["agent"])
     const proposal = proposalSchema.parse(rawProposal)
     const p = await principal(actor)
-    const vendor = await vendors.findOne({ _id: proposal.vendorId, tenant: actor.tenant })
-    if (!vendor)
+    const foundVendor = await vendors.findOne({ _id: proposal.vendorId, tenant: actor.tenant })
+    if (!foundVendor)
       throw new PayProofError(
         "AGENT_OUTPUT_INVALID",
         "Supplier must match a saved vendor. Email cannot create a trusted supplier",
       )
+    const vendor: Vendor = { ...foundVendor, account: accountSchema.parse(foundVendor.account) }
     const before = await get(actor, id)
     const revision = before.revision + 1
     const changed = proposal.beneficiaryAccount !== vendor.account
@@ -375,6 +413,9 @@ export function createStore(client: MongoClient, db: Db) {
     payloadHash: string,
   ): Promise<Invoice> {
     const invoice = await get(actor, id)
+    assertRole(actor, ["approver"])
+    if (invoice.revision !== revision)
+      throw new PayProofError("CONFLICT", "Invoice revision changed. Review the current details")
     const hash = assertCanApprove(invoice, actor, payloadHash)
     const updated = await invoices.findOneAndUpdate(
       { _id: id, tenant: actor.tenant, revision, status: "awaiting_approval" },
@@ -406,6 +447,7 @@ export function createStore(client: MongoClient, db: Db) {
     beneficiaryAccount: string,
   ): Promise<Invoice> {
     assertRole(actor, ["operator"])
+    const p = await principal(actor)
     const invoice = await get(actor, id)
     if (
       !invoice.proposal ||
@@ -413,21 +455,46 @@ export function createStore(client: MongoClient, db: Db) {
       ["dispatching", "paid", "cancelled", "extracting"].includes(invoice.status)
     )
       throw new PayProofError("CONFLICT", "This invoice cannot be revised")
+    if (invoice.revision !== revision)
+      throw new PayProofError("CONFLICT", "Invoice changed. Reload before editing")
+    const foundVendor = await vendors.findOne({
+      _id: invoice.proposal.vendorId,
+      tenant: actor.tenant,
+    })
+    if (!foundVendor)
+      throw new PayProofError("CONFLICT", "Saved supplier record is no longer available")
+    const vendor: Vendor = { ...foundVendor, account: accountSchema.parse(foundVendor.account) }
     const proposal = {
       ...invoice.proposal,
       amountCents: amountCentsSchema.parse(amountCents),
       beneficiaryAccount: accountSchema.parse(beneficiaryAccount),
     }
+    const previousAccount = accountSchema.parse(invoice.proposal.beneficiaryAccount)
+    const resyncNeeded =
+      invoice.vendor.revision !== vendor.revision ||
+      accountSchema.parse(invoice.vendor.account) !== vendor.account ||
+      invoice.policyRevision !== p.policyRevision
+    if (
+      !resyncNeeded &&
+      proposal.amountCents === invoice.proposal.amountCents &&
+      proposal.beneficiaryAccount === previousAccount
+    )
+      throw new PayProofError(
+        "BAD_USER_INPUT",
+        "Change the amount or destination account before saving an amendment",
+      )
     const updated = await invoices.findOneAndUpdate(
       { _id: id, tenant: actor.tenant, revision, status: invoice.status },
       {
         $set: {
           proposal,
+          vendor,
+          policyRevision: p.policyRevision,
           revision: revision + 1,
           verification: null,
           approval: null,
           status:
-            proposal.beneficiaryAccount === invoice.vendor.account
+            proposal.beneficiaryAccount === vendor.account
               ? "awaiting_approval"
               : "awaiting_verification",
           updatedAt: new Date().toISOString(),
@@ -615,7 +682,11 @@ export function createStore(client: MongoClient, db: Db) {
     finishDispatch,
     list: async (actor: Actor) => {
       await principal(actor)
-      return invoices.find({ tenant: actor.tenant }).sort({ createdAt: -1 }).limit(50).toArray()
+      return invoices
+        .find({ tenant: actor.tenant })
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(50)
+        .toArray()
     },
     vendorList: async (actor: Actor) => {
       await principal(actor)
