@@ -303,7 +303,7 @@ async function restoreWindows(fixture: Awaited<ReturnType<typeof prepareLiveDemo
         `document.querySelector('.identity')?.innerText.includes(${JSON.stringify(expectedIdentity)})`,
       )
       if (!validRole) throw new Error("Presenter role did not match its isolated window")
-      const title = `PayProof — ${role} — ${fixture.invoiceNumber}`
+      const title = `payproof: ${role} / ${fixture.invoiceNumber}`
       await browser.evaluate(session, `document.title=${JSON.stringify(title)}`)
       const window = await browser.call("Browser.getWindowForTarget", {
         targetId,

@@ -73,7 +73,7 @@ if (isMain) {
     const store = createStore(client, db)
     const { app, server: apollo } = createApiApp(store, db, config)
     const httpServer = serve({ fetch: app.fetch, port: config.API_PORT, hostname: "127.0.0.1" })
-    console.log(`PayProof listening on http://127.0.0.1:${config.API_PORT}`)
+    console.log(`payproof listening on http://127.0.0.1:${config.API_PORT}`)
 
     let shuttingDown = false
     const shutdown = async () => {

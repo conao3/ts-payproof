@@ -1,10 +1,10 @@
 const W = 1920,
   H = 1080
 const slides = [
-  { title: "PayProof — Overview", kind: "video" },
+  { title: "payproof: Overview", kind: "video" },
   { title: "Demo", kind: "demo" },
   {
-    title: "Summary: PayProof checks actions with Atlas evidence.",
+    title: "Summary: payproof checks actions with Atlas evidence.",
     support: "Approval binds the exact payment. Changes require new approval.",
     kind: "features",
   },
@@ -31,11 +31,9 @@ const diag = (window.pitchDiagnostics = {
   renderer: "initializing",
   slide: 0,
   phase: "active",
-  loops: 0,
   restarts: 0,
   gpuFrames: 0,
   errors: [],
-  holdSeconds: 0,
   videoTime: 0,
 })
 let index = 0,
@@ -121,7 +119,7 @@ function fallback() {
     c.width = W
     c.height = H
     c.id = "fallback"
-    c.setAttribute("aria-label", "PayProof presentation")
+    c.setAttribute("aria-label", "payproof presentation")
     canvas.replaceWith(c)
   }
   const out = c.getContext("2d")
@@ -258,7 +256,7 @@ function draw() {
       top,
       570,
       280,
-      "PayProof server",
+      "payproof server",
       "Before dispatch: transaction checks role, tenant, revision and approval.",
       true,
     )

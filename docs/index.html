@@ -5,23 +5,23 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       name="description"
-      content="PayProof checks supplier bank changes before invoice payments. See the workflow, screenshots, and video pitch from the MongoDB Toronto hackathon."
+      content="payproof checks supplier bank changes before invoice payments. See the workflow, screenshots, and video pitch from the MongoDB Toronto hackathon."
     />
     <meta name="theme-color" content="#193e35" />
-    <title>PayProof — Check the change before paying the invoice</title>
+    <title>payproof: Check the change before paying the invoice</title>
     <link rel="stylesheet" href="site.css?v=mobile-map" />
   </head>
   <body>
     <a class="skip" href="#main">Skip to content</a>
     <header class="masthead wrap">
-      <a class="brand" href="./" aria-label="PayProof home"
+      <a class="brand" href="./" aria-label="payproof home"
         ><svg viewBox="0 0 28 32" aria-hidden="true">
           <path d="M14 2 25 7v10c0 7-11 13-11 13S3 24 3 17V7Z" />
           <path d="m8 15 4 4 8-9" /></svg
-        >PayProof</a
+        >payproof</a
       >
       <nav aria-label="Main navigation">
-        <a href="#workflow">How it works</a><a href="#walkthrough">Using PayProof</a
+        <a href="#workflow">How it works</a><a href="#walkthrough">Using payproof</a
         ><a href="https://github.com/conao3/ts-payproof">GitHub ↗</a
         ><a class="nav-pitch" href="slides/">Open pitch slides ↗</a>
       </nav>
@@ -33,7 +33,7 @@
           <h1 id="intro-title">Check the change before paying the invoice.</h1>
           <p class="lead">
             A supplier email asks a Canadian construction business to use a new bank account.
-            PayProof holds the payment until a separate person checks the saved supplier contact and
+            payproof holds the payment until a separate person checks the saved supplier contact and
             approves the exact details.
           </p>
           <div class="intro-actions">
@@ -58,7 +58,7 @@
             aria-label="Open the bank-change hold screenshot at full size"
             ><img
               src="assets/bank-change.png"
-              alt="PayProof holds a CAD 4,800 invoice because the saved account ends in 0042 and the requested account ends in 7719."
+              alt="payproof holds a CAD 4,800 invoice because the saved account ends in 0042 and the requested account ends in 7719."
               width="1440"
               height="810"
               fetchpriority="high"
@@ -138,7 +138,7 @@
             <span class="flow-dot" aria-hidden="true"></span>
             <h3>Execute and check</h3>
             <p>
-              A separate HTTP service records the simulated payment. PayProof matches its receipt to
+              A separate HTTP service records the simulated payment. payproof matches its receipt to
               the approved details and saves the result.
             </p>
           </div>
@@ -151,13 +151,13 @@
             The model reads.<br />The server checks.<br />Atlas remembers.
           </h2>
           <p>
-            PayProof connects an untrusted email to a controlled payment workflow. The server
+            payproof connects an untrusted email to a controlled payment workflow. The server
             enforces the rules using current records in Atlas. A separate person gives permission
             for a specific payment; the model cannot grant that permission itself.
           </p>
         </div>
         <div class="architecture-layout">
-          <figure class="system-map" aria-label="PayProof architecture and data flow">
+          <figure class="system-map" aria-label="payproof architecture and data flow">
             <div class="map-inputs">
               <div class="map-node">
                 <strong>Finance operator</strong><span>Supplies the invoice email</span>
@@ -169,7 +169,7 @@
               <span class="map-arrow" aria-hidden="true">↓</span>
             </div>
             <div class="map-server">
-              <strong>PayProof server</strong
+              <strong>payproof server</strong
               ><span>Compare → hold → check authority → dispatch</span>
             </div>
             <div class="map-branches">
@@ -227,7 +227,7 @@
                 </dd>
               </div>
               <div>
-                <dt>PayProof server</dt>
+                <dt>payproof server</dt>
                 <dd>
                   Applies policy. Before dispatch, it checks the current user, approver, supplier,
                   invoice revision, and exact approved details.
@@ -514,17 +514,18 @@
 
       <section class="pitch-callout wrap" aria-labelledby="pitch-title">
         <div>
-          <h2 id="pitch-title">See it as a six-slide pitch.</h2>
+          <h2 id="pitch-title">See it as a three-slide pitch.</h2>
           <p>
-            Embedded demo clips play without API calls. Right goes forward, left goes back, and down
-            restarts the current slide. Each clip holds its last frame, then loops.
+            Slide 1 plays the narrated overview recording; choose Next to enter the live demo cue
+            and architecture summary slides, where Right goes forward, Left goes back, and Down
+            restarts the current slide.
           </p>
         </div>
         <a class="button" href="slides/">Open pitch slides <span aria-hidden="true">↗</span></a>
       </section>
     </main>
     <footer class="wrap">
-      <p>PayProof / Built for Agents in Context Toronto, November 14, 2026.</p>
+      <p>payproof / Built for Agents in Context Toronto, November 14, 2026.</p>
       <a href="https://github.com/conao3/ts-payproof">Source / Apache-2.0 ↗</a>
     </footer>
   </body>

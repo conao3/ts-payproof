@@ -1,5 +1,5 @@
 {
-  description = "PayProof: an auditable invoice agent";
+  description = "payproof: an auditable invoice agent";
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     flake-parts.url = "github:hercules-ci/flake-parts";

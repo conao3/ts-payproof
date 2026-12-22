@@ -22,7 +22,19 @@
 
 # payproof
 
-An invoice-processing agent for Canadian construction businesses. It reads a supplier email, looks up the supplier in MongoDB Atlas, and proposes a payment. A changed bank account is held until a human records an independent check using the **saved supplier contact**. The exact invoice revision, amount, destination, supplier revision and authorization policy are bound to the approval before a simulated payment can execute.
+Unchecked invoice automation turns supplier payment-redirection emails into immediate losses: when an attacker spoofs a vendor invoice and substitutes a new bank account or callback number, naive agents either pay the unverified destination or trust contact details taken from the email itself. `payproof` separates extraction from payment authority for Canadian construction businesses by holding any changed bank account until a separate human approver verifies it through the **saved supplier contact** in MongoDB Atlas and binds approval to the exact 11-field SHA-256 payment instruction hash.
+
+Verify the full policy, protocol, UI, and property-based test suite in one command (no external keys required), or build and launch the production bundle directly from Nix:
+
+```sh
+nix develop --command sh -c 'pnpm install --frozen-lockfile && vp run check'
+```
+
+| Scenario                                                                                 | Unchecked email agent (Before)                                         | `payproof` with Atlas authority checks (After)                                                                                     |
+| ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Supplier email requests new account `CA-DEMO-999-7719` and new phone `+1 (416) 555-0199` | Extracts instructions from untrusted email and queues payout to `7719` | Detects mismatch against saved account `CA-DEMO-001-0042`, transitions to `awaiting_verification`, and ignores email phone numbers |
+| Invoice amount or destination is amended after approval                                  | Earlier approval state can be replayed against edited payment fields   | Increments `revision`, clears verification and approval, resyncs live supplier/policy revisions, and rejects old `paymentHash`     |
+| HTTP timeout occurs during payment dispatch                                              | Retry risks generating a second transfer ID and double-paying          | Reuses the single transaction-bound `operationId` and reconciles the existing ledger receipt before marking `paid`                 |
 
 Built for **Agents in Context Toronto: a MongoDB Hackathon**, in the **Agents You Can Audit** track.
 
@@ -55,7 +67,7 @@ Nix supplies Node 26, pnpm and the `vp` tool wrapper. No global Node or pnpm ins
 
 ```sh
 nix develop
-vp install --frozen-lockfile
+pnpm install --frozen-lockfile
 pnpm codegen
 cp .env.example .env
 chmod 600 .env
@@ -87,6 +99,7 @@ The server initializes validation rules, indexes and synthetic demo principals/s
 | `SESSION_SIGNING_KEY`                          | Signs expiring server-issued session cookies                                                                   |
 | `OPERATOR_ACCESS_KEY`, `APPROVER_ACCESS_KEY`   | Different private keys for the two human demo identities                                                       |
 | `APP_ORIGIN`                                   | Exact browser origin for request validation and cookie security                                                |
+| `API_PORT`, `PAYMENT_PORT`                     | Optional loopback ports for the application API (default `4100`) and simulated ledger (default `4101`)         |
 | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`    | Optional server-only credentials for voice transcription and spoken answers; omit to use typed audit questions |
 | `ELEVENLABS_STT_MODEL`, `ELEVENLABS_TTS_MODEL` | Optional voice model IDs; defaults are `scribe_v2` and `eleven_multilingual_v2`                                |
 
@@ -111,7 +124,7 @@ pnpm build
 pnpm start
 ```
 
-`nix run` builds and starts the same application and ledger from a Nix store artifact. Supply environment variables in the invoking shell. The application and ledger listen only on loopback. A deployment must provide a same-origin reverse proxy, set `APP_ORIGIN` to its HTTPS origin, keep ledger access private and inject secrets outside the source tree.
+`nix run` builds and starts the same application and ledger from a pruned Nix store package with `NODE_ENV=production` (for example, `set -a && . ./.env && set +a && APP_ORIGIN=http://127.0.0.1:${API_PORT:-4100} nix run`). Because the Nix wrapper does not read `.env` implicitly, export all required variables (`MONGODB_URI`, `MONGODB_DB`, `PAYMENT_MONGODB_URI`, `PAYMENT_MONGODB_DB`, `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `MOCK_PAYMENT_API_URL`, `PAYMENT_API_KEY`, `SESSION_SIGNING_KEY`, `OPERATOR_ACCESS_KEY`, `APPROVER_ACCESS_KEY`, and `APP_ORIGIN`) in the invoking shell. The application and ledger listen only on loopback. A deployment must provide a same-origin reverse proxy, set `APP_ORIGIN` to its HTTPS origin, keep ledger access private and inject secrets outside the source tree.
 
 ### Invoice amounts and API diagnostics
 
@@ -148,7 +161,7 @@ nix develop --command pnpm test:atlas
 
 They verify independent confirmation, human/agent separation, tenant isolation, approval invalidation, concurrent approval and dispatch, supplier-revision conflicts, canonical duplicate invoice numbers and cancellation races. The simulated ledger is exercised against real MongoDB in this suite. Unit tests exercise the actual HTTP function-calling protocol against an explicitly controlled provider; they aren't presented as live model evaluation.
 
-The check suite includes 12 voice tests, covering tenant isolation, disabled identities, read-only tool access, rejected action requests, unknown citations and snapshot changes. A live smoke test also generated a synthetic question with ElevenLabs, submitted it through the authenticated HTTP endpoint, transcribed it with Scribe v2, obtained an OpenAI answer from actual Atlas records and synthesized that answer with ElevenLabs. All 8 returned evidence references matched the invoice. The invoice hash and simulated-ledger count were unchanged. This validated a synthetic audio roundtrip; a person's microphone input is a separate browser test.
+The voice check suite covers session and CSRF boundaries, tenant isolation, disabled identities, masked internal diagnostics, read-only citation tool enforcement, rejected action requests, unknown citations and mid-flight snapshot changes. A live smoke test also generated a synthetic question with ElevenLabs, submitted it through the authenticated HTTP endpoint, transcribed it with Scribe v2, obtained an OpenAI answer from actual Atlas records and synthesized that answer with ElevenLabs. All 8 returned evidence references matched the invoice. The invoice hash and simulated-ledger count were unchanged. This validated a synthetic audio roundtrip; a person's microphone input is a separate browser test.
 
 ## Structure
 

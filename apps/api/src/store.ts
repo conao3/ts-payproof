@@ -243,7 +243,7 @@ export function createStore(client: MongoClient, db: Db) {
           events: event(
             actor,
             "AGENT_STARTED",
-            "Delegated invoice lookup and payment proposal to PayProof agent",
+            "Delegated invoice lookup and payment proposal to payproof agent",
             current.revision,
           ),
         },

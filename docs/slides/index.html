@@ -2,7 +2,7 @@
 <html lang="en">
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>PayProof — Pitch</title>
+  <title>payproof: Pitch</title>
   <style>
     html,
     body {
@@ -68,14 +68,30 @@
         sans-serif;
       cursor: pointer;
     }
-    #next:focus-visible {
+    #next:focus-visible,
+    #home:focus-visible {
       outline: 3px solid #fff;
       outline-offset: 4px;
     }
+    #home {
+      position: fixed;
+      left: 24px;
+      top: 18px;
+      z-index: 2;
+      padding: 6px 12px;
+      color: #d7e8dc;
+      background: rgba(16, 35, 30, 0.82);
+      border: 1px solid rgba(185, 211, 198, 0.45);
+      font:
+        16px Arial,
+        sans-serif;
+      text-decoration: none;
+    }
   </style>
+  <a id="home" href="../">payproof</a>
   <div id="stage">
-    <canvas id="screen" width="1920" height="1080" aria-label="PayProof presentation"></canvas>
-    <h1 class="sr" id="title">PayProof</h1>
+    <canvas id="screen" width="1920" height="1080" aria-label="payproof presentation"></canvas>
+    <h1 class="sr" id="title">payproof</h1>
     <div id="video-panel">
       <div id="player">
         <video id="video" controls playsinline preload="metadata" tabindex="0"></video>
