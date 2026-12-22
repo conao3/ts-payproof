@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
+import { dirname, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 import * as z from "zod"
 import type { Actor } from "../../../packages/core/src/model.ts"
 import {
@@ -18,7 +20,18 @@ import { runAgent } from "./agent.ts"
 import { dispatchPayment } from "./payment-client.ts"
 
 export type GraphQLContext = { actor: Actor | null; session: (value: string | null) => void }
-export const typeDefs = readFileSync("schema.graphql", "utf8")
+export function resolveProjectRoot(metaUrl: string = import.meta.url): string {
+  let dir = dirname(fileURLToPath(metaUrl))
+  for (let depth = 0; depth < 6; depth++) {
+    if (existsSync(resolve(dir, "schema.graphql"))) return dir
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return dir
+}
+
+export const typeDefs = readFileSync(resolve(resolveProjectRoot(), "schema.graphql"), "utf8")
 const idSchema = z.uuid()
 const revisionSchema = z.number().int().nonnegative()
 const DENIAL_CODES = new Set<PayProofError["code"]>([

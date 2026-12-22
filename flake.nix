@@ -3,13 +3,18 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     flake-parts.url = "github:hercules-ci/flake-parts";
-    treefmt-nix.url = "github:numtide/treefmt-nix";
+    treefmt-nix = {
+      url = "github:numtide/treefmt-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
   outputs =
     inputs:
     inputs.flake-parts.lib.mkFlake { inherit inputs; } {
       systems = [
         "x86_64-linux"
+        "aarch64-linux"
+        "x86_64-darwin"
         "aarch64-darwin"
       ];
       imports = [ inputs.treefmt-nix.flakeModule ];
@@ -18,6 +23,17 @@
         let
           node = pkgs.nodejs_26;
           pnpm = pkgs.pnpm;
+          appSrc = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.difference ./. (
+              pkgs.lib.fileset.unions [
+                (pkgs.lib.fileset.maybeMissing ./docs)
+                (pkgs.lib.fileset.maybeMissing ./images)
+                (pkgs.lib.fileset.maybeMissing ./.claude-dev)
+                (pkgs.lib.fileset.maybeMissing ./.github)
+              ]
+            );
+          };
           vp = pkgs.writeShellScriptBin "vp" ''
             root="$PWD"
             while [ ! -f "$root/pnpm-workspace.yaml" ]; do
@@ -42,12 +58,13 @@
               pnpm
               vp
               pkgs.gh
+              pkgs.git
             ];
           };
           packages.default = pkgs.stdenv.mkDerivation {
             pname = "payproof";
             version = "0.1.0";
-            src = pkgs.lib.cleanSource ./.;
+            src = appSrc;
             nativeBuildInputs = [
               node
               pnpm
@@ -57,10 +74,10 @@
             pnpmDeps = pkgs.fetchPnpmDeps {
               pname = "payproof";
               version = "0.1.0";
-              src = pkgs.lib.cleanSource ./.;
+              src = appSrc;
               inherit pnpm;
               fetcherVersion = 5;
-              hash = "sha256-0C6/x6qB+evo2S0Gidp2Ygtpc6AaC4duikpQvJGSEh8=";
+              hash = "sha256-F8wqLvZ2wBMvRucsxQdU4nz6buWcMCl1vpsMq9jfA7U=";
             };
             buildPhase = ''
               runHook preBuild
@@ -70,9 +87,16 @@
               runHook postBuild
             '';
             installPhase = ''
-              mkdir -p $out/lib/payproof $out/bin
-              cp -r dist node_modules scripts apps packages schema.graphql package.json $out/lib/payproof/
-              makeWrapper ${node}/bin/node $out/bin/payproof --add-flags "$out/lib/payproof/scripts/start.ts"
+              runHook preInstall
+              CI=1 pnpm prune --prod --ignore-scripts
+              rm -rf node_modules/@payproof
+              mkdir -p $out/lib/payproof/scripts $out/bin
+              cp -r dist node_modules schema.graphql package.json $out/lib/payproof/
+              cp scripts/start.ts $out/lib/payproof/scripts/
+              makeWrapper ${node}/bin/node $out/bin/payproof \
+                --set-default NODE_ENV production \
+                --add-flags "$out/lib/payproof/scripts/start.ts"
+              runHook postInstall
             '';
             meta.mainProgram = "payproof";
           };

@@ -13,12 +13,12 @@ type ErrorCode =
 
 /** Only construct with an explicitly user-safe message, never external error text. */
 export class PayProofError extends Error {
-  constructor(
-    readonly code: ErrorCode,
-    message: string,
-    readonly field?: string,
-    options?: ErrorOptions,
-  ) {
+  readonly code: ErrorCode
+  readonly field?: string
+
+  constructor(code: ErrorCode, message: string, field?: string, options?: ErrorOptions) {
     super(message, options)
+    this.code = code
+    this.field = field
   }
 }

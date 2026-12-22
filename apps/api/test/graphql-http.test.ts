@@ -1,8 +1,11 @@
+import * as z from "zod"
+import { execFileSync } from "node:child_process"
+import { fileURLToPath } from "node:url"
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test"
 import { Hono } from "hono"
 import type { Db, MongoClient } from "mongodb"
 import type { Config } from "../src/config.ts"
-import type { GraphQLStore } from "../src/graphql.ts"
+import { resolveProjectRoot, typeDefs, type GraphQLStore } from "../src/graphql.ts"
 import { createGraphQLRoutes } from "../src/graphql-http.ts"
 import { createApiApp } from "../src/index.ts"
 import { createStore } from "../src/store.ts"
@@ -109,7 +112,7 @@ beforeEach(() => {
   app = host
 })
 afterEach(async () => {
-  await routes.server.stop()
+  await routes.server.stop().catch(() => {})
 })
 function graph(query: string, variables: unknown, cookie?: string, targetApp: Hono = app) {
   return targetApp.request("/api/graphql", {
@@ -535,4 +538,24 @@ it("records security denials on failed login, disabled principal, and forbidden 
     null,
     "This identity does not have permission for that action",
   )
+})
+
+it("resolves schema.graphql and project root independently of process.cwd()", () => {
+  const graphqlModuleUrl = new URL("../src/graphql.ts", import.meta.url).href
+  const output = execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `const mod = await import(${JSON.stringify(graphqlModuleUrl)}); console.log(JSON.stringify({ root: mod.resolveProjectRoot(), hasInvoice: mod.typeDefs.includes("type Invoice") }))`,
+    ],
+    { cwd: "/tmp", encoding: "utf8" },
+  )
+  const parsed = z
+    .object({ root: z.string(), hasInvoice: z.boolean() })
+    .parse(JSON.parse(output.trim()))
+  expect(parsed.root).toBe(fileURLToPath(new URL("../../../", import.meta.url)).replace(/\/$/, ""))
+  expect(parsed.hasInvoice).toBe(true)
+  expect(resolveProjectRoot()).toBe(parsed.root)
+  expect(typeDefs).toContain("type Invoice")
 })

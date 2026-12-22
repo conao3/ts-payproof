@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs"
 import { resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { MongoClient, type Db } from "mongodb"
@@ -8,7 +9,7 @@ import { readConfig, type Config } from "./config.ts"
 import { createStore, initializeDatabase, seedDatabase } from "./store.ts"
 import { createGraphQLRoutes } from "./graphql-http.ts"
 import { createVoiceRoutes } from "./voice-http.ts"
-import type { GraphQLStore } from "./graphql.ts"
+import { resolveProjectRoot, type GraphQLStore } from "./graphql.ts"
 
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
@@ -48,8 +49,11 @@ export function createApiApp(store: GraphQLStore, db: Pick<Db, "command">, confi
     createVoiceRoutes({ principal: store.principal, get: store.get }, config, fetch, store.deny),
   )
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404))
-  app.use("/*", serveStatic({ root: "./dist/web" }))
-  app.get("*", serveStatic({ path: "./dist/web/index.html" }))
+  const webRoot = resolve(resolveProjectRoot(import.meta.url), "dist/web")
+  if (existsSync(webRoot)) {
+    app.use("/*", serveStatic({ root: webRoot }))
+    app.get("*", serveStatic({ path: resolve(webRoot, "index.html") }))
+  }
   return { app, server: graphql.server }
 }
 

@@ -5,11 +5,16 @@ on:
   pull_request:
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: cachix/install-nix-action@v32.1.1
+      - run: nix fmt -- --fail-on-change
       - run: nix develop --command sh -c 'pnpm install --frozen-lockfile && vp run check'
-      - run: nix build
+      - run: nix flake check

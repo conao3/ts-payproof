@@ -32,7 +32,7 @@ export default defineConfig({
     tasks: {
       check: {
         command:
-          "node node_modules/@graphql-codegen/cli/cjs/bin.js --config codegen.ts && node node_modules/vite-plus/bin/vp check && node node_modules/vite-plus/bin/vp test",
+          "pnpm codegen && node node_modules/vite-plus/bin/vp check && node node_modules/vite-plus/bin/vp lint docs/slides/deck.js && node node_modules/vite-plus/bin/vp test",
       },
     },
   },

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { MongoClient, MongoServerError, type Db, type ClientSession } from "mongodb"
+import { MongoClient, MongoServerError, WriteConcern, type Db, type ClientSession } from "mongodb"
 import type {
   Actor,
   AuditEvent,
@@ -612,7 +612,7 @@ export function createStore(client: MongoClient, db: Db) {
           if (!updated) throw new PayProofError("CONFLICT", "Another operation changed the payment")
           return updated
         },
-        { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" } },
+        { readConcern: { level: "snapshot" }, writeConcern: new WriteConcern("majority") },
       ),
     )
   }
