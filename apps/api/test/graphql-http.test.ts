@@ -559,3 +559,65 @@ it("resolves schema.graphql and project root independently of process.cwd()", ()
   expect(resolveProjectRoot()).toBe(parsed.root)
   expect(typeDefs).toContain("type Invoice")
 })
+
+it("resolves actorRole fallback for legacy AuditEvent records missing actorRole", async () => {
+  const legacyEvents: Invoice["events"] = [
+    {
+      id: "evt-1",
+      at: "2026-11-14T15:00:00Z",
+      actor: "maple-ridge-operator",
+      kind: "submitted",
+      reason: "Legacy submitted event",
+      revision: 0,
+    },
+    {
+      id: "evt-2",
+      at: "2026-11-14T15:01:00Z",
+      actor: "maple-ridge-agent",
+      kind: "proposed",
+      reason: "Legacy agent event",
+      revision: 1,
+    },
+    {
+      id: "evt-3",
+      at: "2026-11-14T15:02:00Z",
+      actor: "maple-ridge-approver",
+      kind: "approved",
+      reason: "Legacy approver event",
+      revision: 2,
+    },
+    {
+      id: "evt-4",
+      at: "2026-11-14T15:03:00Z",
+      actor: "custom-actor",
+      actorRole: "approver",
+      kind: "approved",
+      reason: "Explicit actorRole preserved",
+      revision: 3,
+    },
+  ]
+  store.list.mockResolvedValueOnce([{ ...received(), events: legacyEvents }])
+
+  const cookie = await signIn(config.OPERATOR_ACCESS_KEY)
+  const response = await graph(
+    "query Invoices { invoices { id events { id actor actorRole } } }",
+    {},
+    cookie,
+  )
+  expect(response.status).toBe(200)
+  expect(await response.json()).toEqual({
+    data: {
+      invoices: [
+        {
+          id,
+          events: [
+            { id: "evt-1", actor: "maple-ridge-operator", actorRole: "operator" },
+            { id: "evt-2", actor: "maple-ridge-agent", actorRole: "agent" },
+            { id: "evt-3", actor: "maple-ridge-approver", actorRole: "approver" },
+            { id: "evt-4", actor: "custom-actor", actorRole: "approver" },
+          ],
+        },
+      ],
+    },
+  })
+})

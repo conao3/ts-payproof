@@ -98,6 +98,15 @@ export function createResolvers(store: GraphQLStore, config: Config): Resolvers 
       paymentHash: (i) => (i.proposal && i.vendor ? paymentHash(i) : null),
       accountChanged: (i) => accountChanged(i),
     },
+    AuditEvent: {
+      actorRole: (entry) =>
+        entry.actorRole ??
+        (entry.actor.endsWith("-agent")
+          ? "agent"
+          : entry.actor.endsWith("-approver")
+            ? "approver"
+            : "operator"),
+    },
     Vendor: { id: (v) => v._id },
     Payment: { id: (p) => p._id },
     Query: {

@@ -70,7 +70,7 @@ export type AuditEvent = {
   id: string
   at: string
   actor: string
-  actorRole: Role
+  actorRole?: Role
   kind: string
   reason: string
   revision: number
