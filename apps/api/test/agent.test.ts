@@ -4,15 +4,21 @@ import { setupServer } from "msw/node"
 import * as z from "zod"
 import { runAgent } from "../src/agent.ts"
 import type { Config } from "../src/config.ts"
-import type { Invoice, Principal, Proposal, Vendor } from "../../../packages/core/src/model.ts"
+import type {
+  Actor,
+  Invoice,
+  Principal,
+  Proposal,
+  Vendor,
+} from "../../../packages/core/src/model.ts"
 
 const server = setupServer()
 let unhandled = 0
 beforeAll(() =>
   server.listen({
-    onUnhandledFrame: () => {
+    onUnhandledFrame: ({ defaults }) => {
       unhandled++
-      throw new Error("Unexpected HTTP request in agent test")
+      defaults.error()
     },
   }),
 )
@@ -88,7 +94,9 @@ function fixture() {
       fence: 0,
     })),
     startExtraction: vi.fn(async () => invoice),
-    lookupVendor: vi.fn(async () => vendor),
+    lookupVendor: vi.fn<(_actor: Actor, _name: string) => Promise<Vendor | null>>(
+      async () => vendor,
+    ),
     audit: vi.fn(async () => {}),
     deny: vi.fn(async () => {}),
     propose: vi.fn(async (_actor, _id, p: Proposal): Promise<Invoice> => ({
@@ -207,6 +215,108 @@ describe("real HTTP agent tool protocol with a controlled provider", () => {
       "invoice",
       0,
       "Language model request failed (HTTP 503)",
+    )
+  })
+  it("rejects completions without a required tool call", async () => {
+    server.use(
+      http.post("https://llm.example.test/v1/chat/completions", () =>
+        HttpResponse.json({
+          choices: [{ message: { role: "assistant", content: "Approved.", tool_calls: [] } }],
+        }),
+      ),
+    )
+    const { store } = fixture()
+    await expect(runAgent(store, config, operator, "invoice", 0)).rejects.toMatchObject({
+      code: "AGENT_OUTPUT_INVALID",
+      message: "The language model did not provide a required tool call. Nothing was paid",
+    })
+    expect(store.propose).not.toHaveBeenCalled()
+    expect(store.extractionFailed).toHaveBeenCalledWith(
+      agent,
+      "invoice",
+      0,
+      "The language model did not provide a required tool call. Nothing was paid",
+    )
+  })
+  it("returns an explicit non-match tool result when no saved supplier matches", async () => {
+    let turns = 0
+    let toolReply = ""
+    server.use(
+      http.post("https://llm.example.test/v1/chat/completions", async ({ request }) => {
+        const body = z
+          .object({
+            messages: z.array(z.object({ content: z.string().nullable().optional() })),
+          })
+          .parse(await request.json())
+        turns++
+        if (turns === 1) return tool("lookup_supplier", { name: "Unknown Supplier" })
+        const lastMessage = body.messages.at(-1)
+        toolReply = lastMessage?.content ?? ""
+        return HttpResponse.json({
+          choices: [{ message: { role: "assistant", content: "Missing supplier" } }],
+        })
+      }),
+    )
+    const { store } = fixture()
+    store.lookupVendor.mockResolvedValueOnce(null)
+    await expect(runAgent(store, config, operator, "invoice", 0)).rejects.toMatchObject({
+      code: "AGENT_OUTPUT_INVALID",
+    })
+    expect(store.audit).toHaveBeenCalledWith(
+      agent,
+      "invoice",
+      "SUPPLIER_LOOKUP",
+      expect.stringContaining("No saved supplier matched"),
+    )
+    expect(toolReply).toContain("No matching supplier")
+    expect(store.propose).not.toHaveBeenCalled()
+  })
+  it("records a denial when the model requests an unavailable approval tool", async () => {
+    let turns = 0
+    let denialReply = ""
+    server.use(
+      http.post("https://llm.example.test/v1/chat/completions", async ({ request }) => {
+        const body = z
+          .object({
+            messages: z.array(z.object({ content: z.string().nullable().optional() })),
+          })
+          .parse(await request.json())
+        turns++
+        if (turns === 1) return tool("approve_payment", { invoiceId: "invoice" })
+        denialReply = body.messages.at(-1)?.content ?? ""
+        return tool("request_payment", proposal)
+      }),
+    )
+    const { store } = fixture()
+    const result = await runAgent(store, config, operator, "invoice", 0)
+    expect(store.deny).toHaveBeenCalledWith(
+      agent,
+      "invoice",
+      "Agent requested an unavailable tool. Approval and verification are human-only",
+    )
+    expect(denialReply).toContain("Tool is unavailable")
+    expect(result.status).toBe("awaiting_verification")
+  })
+  it("fails closed when the model exceeds the 6-turn tool-call limit", async () => {
+    let turns = 0
+    server.use(
+      http.post("https://llm.example.test/v1/chat/completions", () => {
+        turns++
+        return tool("lookup_supplier", { name: "Cedar" })
+      }),
+    )
+    const { store } = fixture()
+    await expect(runAgent(store, config, operator, "invoice", 0)).rejects.toMatchObject({
+      code: "AGENT_OUTPUT_INVALID",
+      message: "Agent reached its tool-call limit without a valid proposal",
+    })
+    expect(turns).toBe(6)
+    expect(store.propose).not.toHaveBeenCalled()
+    expect(store.extractionFailed).toHaveBeenCalledWith(
+      agent,
+      "invoice",
+      0,
+      "Agent reached its tool-call limit without a valid proposal",
     )
   })
 })

@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test"
 import { Hono } from "hono"
+import type { Db, MongoClient } from "mongodb"
 import type { Config } from "../src/config.ts"
 import type { GraphQLStore } from "../src/graphql.ts"
 import { createGraphQLRoutes } from "../src/graphql-http.ts"
+import { createStore } from "../src/store.ts"
 import { PayProofError } from "../../../packages/core/src/errors.ts"
-import { digest, type Actor, type Invoice } from "../../../packages/core/src/model.ts"
+import { digest, type Actor, type Invoice, type Vendor } from "../../../packages/core/src/model.ts"
 
 const config: Config = {
   MONGODB_URI: "mongodb://database.example.test",
@@ -27,6 +29,18 @@ const submitQuery =
 const reviseQuery =
   "mutation Revise($id: ID!, $rev: Int!, $cents: Int!, $account: String!) { revisePayment(invoiceId: $id, expectedRevision: $rev, amountCents: $cents, beneficiaryAccount: $account) { id revision } }"
 const invoiceQuery = "query Invoice($id: ID!) { invoice(id: $id) { id } }"
+
+const sampleVendor: Vendor = {
+  _id: "cedar-supply",
+  tenant: "maple-ridge",
+  name: "Cedar Supply Co.",
+  account: "CA-DEMO-001-0042",
+  contactRef: "cedar-finance",
+  contactName: "Alex Chen",
+  contactPhone: "+1-416-555-0142",
+  revision: 1,
+  fence: 0,
+}
 
 function received(sourceEmail = email): Invoice {
   return {
@@ -62,8 +76,8 @@ function fakeStore() {
     get: vi.fn<GraphQLStore["get"]>(async () => received()),
     deny: vi.fn<GraphQLStore["deny"]>(),
     submit: vi.fn<GraphQLStore["submit"]>(async (_actor, sourceEmail) => received(sourceEmail)),
-    list: vi.fn(),
-    vendorList: vi.fn(),
+    list: vi.fn<GraphQLStore["list"]>(async () => [received()]),
+    vendorList: vi.fn<GraphQLStore["vendorList"]>(async () => [sampleVendor]),
     startExtraction: vi.fn(),
     lookupVendor: vi.fn(),
     audit: vi.fn(),
@@ -75,7 +89,11 @@ function fakeStore() {
     cancel: vi.fn(),
     claimDispatch: vi.fn(),
     finishDispatch: vi.fn(),
-    agentFor: vi.fn(),
+    agentFor: vi.fn((actor: Actor) => ({
+      id: `${actor.tenant}-agent`,
+      tenant: actor.tenant,
+      role: "agent" as const,
+    })),
   } satisfies GraphQLStore
 }
 let routes: ReturnType<typeof createGraphQLRoutes>
@@ -84,13 +102,15 @@ let store: ReturnType<typeof fakeStore>
 beforeEach(() => {
   store = fakeStore()
   routes = createGraphQLRoutes(store, config)
-  app = new Hono().route("/", routes.app)
+  const host = new Hono()
+  host.route("/", routes.app)
+  app = host
 })
 afterEach(async () => {
   await routes.server.stop()
 })
-function graph(query: string, variables: unknown, cookie?: string) {
-  return app.request("/api/graphql", {
+function graph(query: string, variables: unknown, cookie?: string, targetApp: Hono = app) {
+  return targetApp.request("/api/graphql", {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -100,12 +120,18 @@ function graph(query: string, variables: unknown, cookie?: string) {
     body: JSON.stringify({ query, variables }),
   })
 }
-async function signIn() {
+async function signIn(
+  key = config.OPERATOR_ACCESS_KEY,
+  expectedRole: "operator" | "approver" = "operator",
+  targetApp: Hono = app,
+) {
   const response = await graph(
     "mutation Login($key: String!) { login(accessKey: $key) { role } }",
-    { key: config.OPERATOR_ACCESS_KEY },
+    { key },
+    undefined,
+    targetApp,
   )
-  expect(await response.json()).toEqual({ data: { login: { role: "operator" } } })
+  expect(await response.json()).toEqual({ data: { login: { role: expectedRole } } })
   const header = response.headers.get("set-cookie")
   expect(header).toContain("HttpOnly")
   expect(header).toContain("Secure")
@@ -134,6 +160,171 @@ it("uses the production HTTP route, session, and same-origin handling", async ()
     headers: { origin: "https://other.example.test" },
   })
   expect(crossOrigin.status).toBe(403)
+})
+
+it("serves viewer, invoices, vendors, and clears the session cookie on logout", async () => {
+  const anonymousViewer = await graph("query { viewer { id role } }", {})
+  expect(await anonymousViewer.json()).toEqual({ data: { viewer: null } })
+
+  const unauthList = await graph("query { invoices { id } }", {})
+  expect(await unauthList.json()).toMatchObject({
+    errors: [{ extensions: { code: "UNAUTHENTICATED" } }],
+  })
+  const unauthVendors = await graph("query { vendors { id } }", {})
+  expect(await unauthVendors.json()).toMatchObject({
+    errors: [{ extensions: { code: "UNAUTHENTICATED" } }],
+  })
+
+  const cookie = await signIn()
+  const signedViewer = await graph("query { viewer { id role organization } }", {}, cookie)
+  expect(await signedViewer.json()).toEqual({
+    data: {
+      viewer: {
+        id: "maple-ridge-operator",
+        role: "operator",
+        organization: "Maple Ridge Construction",
+      },
+    },
+  })
+
+  const workspace = await graph(
+    "query { invoices { id status } vendors { id name account } }",
+    {},
+    cookie,
+  )
+  expect(await workspace.json()).toEqual({
+    data: {
+      invoices: [{ id, status: "received" }],
+      vendors: [
+        {
+          id: sampleVendor._id,
+          name: sampleVendor.name,
+          account: sampleVendor.account,
+        },
+      ],
+    },
+  })
+
+  const loggedOut = await graph("mutation { logout }", {}, cookie)
+  expect(await loggedOut.json()).toEqual({ data: { logout: true } })
+  const clearedHeader = loggedOut.headers.get("set-cookie") ?? ""
+  expect(clearedHeader).toContain("payproof_session=;")
+})
+
+it("enforces operator and approver role boundaries across GraphQL mutations", async () => {
+  const currentInvoice: Invoice = {
+    ...received(),
+    revision: 1,
+    status: "awaiting_approval",
+    proposal: {
+      vendorId: sampleVendor._id,
+      invoiceNumber: "CS-1108",
+      amountCents: 245000,
+      currency: "CAD",
+      beneficiaryAccount: sampleVendor.account,
+      reason: "Routine invoice",
+    },
+    vendor: sampleVendor,
+  }
+  const collections = {
+    invoices: {
+      findOne: vi.fn(async () => structuredClone(currentInvoice)),
+      updateOne: vi.fn(async () => ({ matchedCount: 1 })),
+      insertOne: vi.fn(),
+      findOneAndUpdate: vi.fn(),
+    },
+    vendors: { findOne: vi.fn(async () => sampleVendor), updateOne: vi.fn() },
+    principals: {
+      findOne: vi.fn(async ({ _id, role }: { _id: string; role: Actor["role"] }) => ({
+        _id,
+        id: _id,
+        tenant: "maple-ridge",
+        role,
+        enabled: true,
+        policyRevision: 1,
+        fence: 0,
+      })),
+      updateOne: vi.fn(),
+    },
+    security_events: { insertOne: vi.fn() },
+  }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Mock MongoDB collections for HTTP role-boundary checks.
+  const db = { collection: (name: keyof typeof collections) => collections[name] } as unknown as Db
+  const session = { withTransaction: (fn: () => Promise<unknown>) => fn() }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Stand-in transaction session.
+  const client = {
+    withSession: (fn: (s: typeof session) => unknown) => fn(session),
+  } as unknown as MongoClient
+
+  const realRoutes = createGraphQLRoutes(createStore(client, db), config)
+  const realApp = new Hono()
+  realApp.route("/", realRoutes.app)
+  try {
+    const operatorCookie = await signIn(config.OPERATOR_ACCESS_KEY, "operator", realApp)
+    const approverCookie = await signIn(config.APPROVER_ACCESS_KEY, "approver", realApp)
+
+    const operatorVerify = await graph(
+      'mutation Verify($id: ID!, $rev: Int!) { recordIndependentVerification(invoiceId: $id, expectedRevision: $rev, contactRef: "cedar-finance", evidence: "Confirmed details directly with saved supplier phone") { id } }',
+      { id, rev: 1 },
+      operatorCookie,
+      realApp,
+    )
+    expect(await operatorVerify.json()).toMatchObject({
+      errors: [{ extensions: { code: "FORBIDDEN" } }],
+    })
+
+    const operatorApprove = await graph(
+      "mutation Approve($id: ID!, $rev: Int!, $hash: String!) { approvePayment(invoiceId: $id, expectedRevision: $rev, payloadHash: $hash) { id } }",
+      { id, rev: 1, hash: "a".repeat(64) },
+      operatorCookie,
+      realApp,
+    )
+    expect(await operatorApprove.json()).toMatchObject({
+      errors: [{ extensions: { code: "FORBIDDEN" } }],
+    })
+
+    const approverSubmit = await graph(
+      submitQuery,
+      { email, key: submission },
+      approverCookie,
+      realApp,
+    )
+    expect(await approverSubmit.json()).toMatchObject({
+      errors: [{ extensions: { code: "FORBIDDEN" } }],
+    })
+
+    const approverRunAgent = await graph(
+      "mutation Run($id: ID!, $rev: Int!) { runInvoiceAgent(invoiceId: $id, expectedRevision: $rev) { id } }",
+      { id, rev: 1 },
+      approverCookie,
+      realApp,
+    )
+    expect(await approverRunAgent.json()).toMatchObject({
+      errors: [{ extensions: { code: "FORBIDDEN" } }],
+    })
+
+    const approverDispatch = await graph(
+      "mutation Dispatch($id: ID!, $rev: Int!) { dispatchPayment(invoiceId: $id, expectedRevision: $rev) { id } }",
+      { id, rev: 1 },
+      approverCookie,
+      realApp,
+    )
+    expect(await approverDispatch.json()).toMatchObject({
+      errors: [{ extensions: { code: "FORBIDDEN" } }],
+    })
+
+    const approverRevise = await graph(
+      reviseQuery,
+      { id, rev: 1, cents: 250000, account: "CA-DEMO-001-0042" },
+      approverCookie,
+      realApp,
+    )
+    expect(await approverRevise.json()).toMatchObject({
+      errors: [{ extensions: { code: "FORBIDDEN" } }],
+    })
+  } finally {
+    await realRoutes.server.stop()
+  }
 })
 
 it("returns field diagnostics for blank source and bad invoice IDs without changing audit state", async () => {

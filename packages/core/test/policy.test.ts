@@ -20,7 +20,7 @@ function invoice(): Invoice {
     createdAt: "2026-11-14T15:00:00Z",
     updatedAt: "2026-11-14T15:00:00Z",
     revision: 1,
-    status: "awaiting_approval",
+    status: "awaiting_verification",
     proposal: {
       vendorId: "cedar",
       invoiceNumber: "CS-1108",
@@ -51,6 +51,7 @@ function invoice(): Invoice {
 }
 function verified(): Invoice {
   const i = invoice()
+  i.status = "awaiting_approval"
   i.verification = {
     actorId: approver.id,
     at: i.createdAt,
@@ -76,6 +77,7 @@ describe("payment authority is bound to the actual instruction", () => {
   it("requires a human approver even when the saved account matches", () => {
     const i = invoice()
     i.proposal!.beneficiaryAccount = i.vendor!.account
+    i.status = "awaiting_approval"
     expect(accountChanged(i)).toBe(false)
     expect(assertCanApprove(i, approver, paymentHash(i))).toHaveLength(64)
     expect(() => assertCanApprove(i, agent, paymentHash(i))).toThrow("permission")
