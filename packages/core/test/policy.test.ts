@@ -1,8 +1,13 @@
+import * as fc from "fast-check"
+
+const toFullWidth = (s: string) =>
+  s.replace(/[a-z0-9]/gi, (ch) => String.fromCharCode(ch.charCodeAt(0) + 0xfee0))
 import { describe, expect, it } from "vite-plus/test"
 import {
   accountChanged,
   assertCanApprove,
   assertDispatchable,
+  digest,
   paymentHash,
   proposalSchema,
   tenantOrganizationName,
@@ -165,5 +170,117 @@ describe("payment authority is bound to the actual instruction", () => {
     ).toBe(false)
     expect(tenantOrganizationName("maple-ridge")).toBe("Maple Ridge Construction")
     expect(tenantOrganizationName("cedar-builders")).toBe("Cedar Builders")
+  })
+  it("detects any single-field mutation across all 11 bound paymentHash inputs and keeps proposalSchema idempotent (PBT)", async () => {
+    const seed = Number(process.env.PBT_SEED ?? "20261222")
+    const idChars = "abcdefghijklmnopqrstuvwxyz0123456789-"
+    const safeToken = (minLength: number, maxLength: number) =>
+      fc
+        .array(fc.constantFrom(...idChars.split("")), { minLength, maxLength })
+        .map((chars) => chars.join(""))
+
+    await fc.assert(
+      fc.property(
+        safeToken(3, 20),
+        safeToken(4, 24),
+        fc.integer({ min: 0, max: 10_000 }),
+        safeToken(8, 32),
+        safeToken(3, 20),
+        fc.integer({ min: 1, max: 10_000 }),
+        safeToken(2, 20),
+        fc.integer({ min: 1, max: 100_000_000 }),
+        safeToken(6, 24),
+        fc.integer({ min: 1, max: 10_000 }),
+        (
+          tenant,
+          invId,
+          revision,
+          sourceHash,
+          vendorId,
+          vendorRevision,
+          invoiceNumber,
+          amountCents,
+          account,
+          policyRevision,
+        ) => {
+          const base = invoice()
+          base.tenant = tenant
+          base._id = invId
+          base.revision = revision
+          base.sourceHash = sourceHash
+          base.policyRevision = policyRevision
+          base.vendor = { ...base.vendor!, _id: vendorId, tenant, revision: vendorRevision }
+          base.proposal = proposalSchema.parse({
+            vendorId,
+            invoiceNumber,
+            amountCents,
+            currency: "CAD",
+            beneficiaryAccount: account,
+            reason: "Property check",
+          })
+          const original = paymentHash(base)
+
+          const mutations: Invoice[] = [
+            { ...base, tenant: `${tenant}x` },
+            { ...base, _id: `${invId}x` },
+            { ...base, revision: revision + 1 },
+            { ...base, sourceHash: `${sourceHash}x` },
+            { ...base, proposal: { ...base.proposal, vendorId: `${vendorId}x` } },
+            { ...base, vendor: { ...base.vendor, revision: vendorRevision + 1 } },
+            {
+              ...base,
+              proposal: { ...base.proposal, invoiceNumber: `${base.proposal.invoiceNumber}X` },
+            },
+            {
+              ...base,
+              proposal: {
+                ...base.proposal,
+                amountCents: amountCents < 100_000_000 ? amountCents + 1 : amountCents - 1,
+              },
+            },
+            {
+              ...base,
+              proposal: {
+                ...base.proposal,
+                beneficiaryAccount: `${base.proposal.beneficiaryAccount}X`,
+              },
+            },
+            { ...base, policyRevision: policyRevision + 1 },
+          ]
+          for (const candidate of mutations) {
+            expect(paymentHash(candidate)).not.toBe(original)
+          }
+          // Slot 9 (currency) sensitivity in the 11-tuple digest:
+          const altCurrencyDigest = digest([
+            base.tenant,
+            base._id,
+            base.revision,
+            base.sourceHash,
+            base.proposal.vendorId,
+            base.vendor.revision,
+            base.proposal.invoiceNumber,
+            base.proposal.amountCents,
+            "USD",
+            base.proposal.beneficiaryAccount,
+            base.policyRevision,
+          ])
+          expect(altCurrencyDigest).not.toBe(original)
+
+          // Idempotence of proposalSchema normalization (including full-width ASCII variants):
+          const messy = {
+            vendorId,
+            invoiceNumber: `  ${toFullWidth(invoiceNumber)}  `,
+            amountCents,
+            currency: "CAD" as const,
+            beneficiaryAccount: ` ${toFullWidth(account)} `,
+            reason: "  Property check  ",
+          }
+          const once = proposalSchema.parse(messy)
+          const twice = proposalSchema.parse(once)
+          expect(twice).toEqual(once)
+        },
+      ),
+      { seed, numRuns: 150 },
+    )
   })
 })

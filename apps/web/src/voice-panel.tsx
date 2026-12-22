@@ -5,6 +5,12 @@ import type { VoiceAnswer, VoiceStatus } from "../../../packages/core/src/voice.
 import { voiceAnswerSchema, voiceStatusSchema } from "../../../packages/core/src/voice.ts"
 import * as z from "zod"
 
+export function recordingFilename(mimeType: string): string {
+  if (mimeType.includes("mp4")) return "question.mp4"
+  if (mimeType.includes("ogg")) return "question.ogg"
+  return "question.webm"
+}
+
 export function VoicePanel({ invoiceId }: { invoiceId: string }) {
   const [status, setStatus] = useState<VoiceStatus | null>(null)
   const [question, setQuestion] = useState("")
@@ -100,16 +106,32 @@ export function VoicePanel({ invoiceId }: { invoiceId: string }) {
         body: audio ? form : JSON.stringify({ invoiceId, question }),
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(150_000)]),
       })
-      const body: unknown = await response.json()
-      if (!response.ok) throw new Error(z.object({ error: z.string() }).parse(body).error)
+      const body: unknown = await response.json().catch(() => null)
+      if (!response.ok) {
+        const parsedError = z.object({ error: z.string().min(1) }).safeParse(body)
+        const fallback =
+          response.status === 413
+            ? "Audio recording exceeds the 2 MB upload limit"
+            : `Voice service could not answer this question (HTTP ${response.status})`
+        throw new Error(parsedError.success ? parsedError.data.error : fallback)
+      }
+      if (body === null) throw new Error("Voice service returned an unreadable response. Try again")
       const value = voiceAnswerSchema.parse(body)
       if (mounted.current && sequence === requestSequence.current) {
         setQuestion(value.question)
         setAnswer(value)
       }
     } catch (reason) {
-      if (mounted.current && sequence === requestSequence.current && !controller.signal.aborted)
-        setError(reason instanceof Error ? reason.message : "Could not answer this question")
+      if (mounted.current && sequence === requestSequence.current && !controller.signal.aborted) {
+        const isTimeout = reason instanceof DOMException && reason.name === "TimeoutError"
+        setError(
+          isTimeout
+            ? "The voice question timed out. Ask a shorter question or try again"
+            : reason instanceof Error
+              ? reason.message
+              : "Could not answer this question",
+        )
+      }
     } finally {
       if (mounted.current && sequence === requestSequence.current) setBusy(false)
     }
@@ -153,10 +175,13 @@ export function VoicePanel({ invoiceId }: { invoiceId: string }) {
         stream.current?.getTracks().forEach((track) => track.stop())
         if (!mounted.current) return
         setRecording(false)
+        const totalBytes = chunks.reduce((sum, part) => sum + part.size, 0)
+        if (chunks.length === 0 || totalBytes === 0) {
+          setError("No audio was captured. Check your microphone or type your question instead")
+          return
+        }
         const type = current.mimeType || "audio/webm"
-        void ask(
-          new File(chunks, type.includes("mp4") ? "question.mp4" : "question.webm", { type }),
-        )
+        void ask(new File(chunks, recordingFilename(type), { type }))
       }
       current.start()
       setRecording(true)

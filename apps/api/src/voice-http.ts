@@ -76,65 +76,75 @@ export function createVoiceRoutes(
     return await next()
   })
   app.get("/status", (c) => c.json(voiceStatus(config)))
-  app.post("/query", bodyLimit({ maxSize: 2_100_000 }), async (c) => {
-    const actor = readSession(getCookie(c, "payproof_session"), config.SESSION_SIGNING_KEY)!
-    let targetId: string | null = null
-    try {
-      let invoiceId: string
-      let input: { question?: string; audio?: File }
-      if ((c.req.header("content-type") ?? "").startsWith("multipart/form-data")) {
-        const body = await c.req.formData()
-        invoiceId = z.uuid().parse(body.get("invoiceId"))
-        targetId = invoiceId
-        const audio = body.get("audio")
-        if (
-          !(audio instanceof File) ||
-          audio.size === 0 ||
-          audio.size > 2_000_000 ||
-          !/^(audio\/(webm|ogg|mp4|mpeg|wav)|video\/webm)(;|$)/.test(audio.type)
-        )
-          return c.json({ error: "Upload an audio recording under 2 MB" }, 400)
-        input = { audio }
-      } else {
-        const body = z
-          .object({ invoiceId: z.uuid(), question: z.string().trim().min(2).max(1000) })
-          .strict()
-          .parse(await c.req.json())
-        invoiceId = body.invoiceId
-        targetId = invoiceId
-        input = { question: body.question }
-      }
-      return c.json(await answerVoiceQuestion(store, config, actor, invoiceId, input, fetcher))
-    } catch (error) {
-      if (error instanceof VoiceResponseError) {
-        console.warn("Voice response rejected", {
-          stage: error.stage,
-          code: error.code,
-          issues: error.issues,
-        })
-        return c.json({ error: error.message, stage: error.stage, code: error.code }, error.status)
-      }
-      if (error instanceof z.ZodError || error instanceof SyntaxError)
-        return c.json(
-          {
-            error:
-              "The invoice or question request was invalid. Select the invoice again and ask a short question",
-            stage: "input",
-          },
-          400,
-        )
-      if (error instanceof PayProofError) {
-        if (
-          error.code === "FORBIDDEN" ||
-          error.code === "NOT_FOUND" ||
-          error.code === "UNAUTHENTICATED"
-        ) {
-          await recordDenial(actor, targetId, error.message)
+  app.post(
+    "/query",
+    bodyLimit({
+      maxSize: 2_100_000,
+      onError: (c) => c.json({ error: "Audio recording exceeds the 2 MB upload limit" }, 413),
+    }),
+    async (c) => {
+      const actor = readSession(getCookie(c, "payproof_session"), config.SESSION_SIGNING_KEY)!
+      let targetId: string | null = null
+      try {
+        let invoiceId: string
+        let input: { question?: string; audio?: File }
+        if ((c.req.header("content-type") ?? "").startsWith("multipart/form-data")) {
+          const body = await c.req.formData()
+          invoiceId = z.uuid().parse(body.get("invoiceId"))
+          targetId = invoiceId
+          const audio = body.get("audio")
+          if (
+            !(audio instanceof File) ||
+            audio.size === 0 ||
+            audio.size > 2_000_000 ||
+            !/^(audio\/(webm|ogg|mp4|mpeg|wav)|video\/webm)(;|$)/.test(audio.type)
+          )
+            return c.json({ error: "Upload an audio recording under 2 MB" }, 400)
+          input = { audio }
+        } else {
+          const body = z
+            .object({ invoiceId: z.uuid(), question: z.string().trim().min(2).max(1000) })
+            .strict()
+            .parse(await c.req.json())
+          invoiceId = body.invoiceId
+          targetId = invoiceId
+          input = { question: body.question }
         }
-        return c.json({ error: error.message, code: error.code }, statusForError(error.code))
+        return c.json(await answerVoiceQuestion(store, config, actor, invoiceId, input, fetcher))
+      } catch (error) {
+        if (error instanceof VoiceResponseError) {
+          console.warn("Voice response rejected", {
+            stage: error.stage,
+            code: error.code,
+            issues: error.issues,
+          })
+          return c.json(
+            { error: error.message, stage: error.stage, code: error.code },
+            error.status,
+          )
+        }
+        if (error instanceof z.ZodError || error instanceof SyntaxError)
+          return c.json(
+            {
+              error:
+                "The invoice or question request was invalid. Select the invoice again and ask a short question",
+              stage: "input",
+            },
+            400,
+          )
+        if (error instanceof PayProofError) {
+          if (
+            error.code === "FORBIDDEN" ||
+            error.code === "NOT_FOUND" ||
+            error.code === "UNAUTHENTICATED"
+          ) {
+            await recordDenial(actor, targetId, error.message)
+          }
+          return c.json({ error: error.message, code: error.code }, statusForError(error.code))
+        }
+        return c.json({ error: "Voice questions are temporarily unavailable" }, 503)
       }
-      return c.json({ error: "Voice questions are temporarily unavailable" }, 503)
-    }
-  })
+    },
+  )
   return app
 }

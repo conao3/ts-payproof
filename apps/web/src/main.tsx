@@ -49,6 +49,7 @@ import {
 import { getFragmentData } from "./graphql/generated/fragment-masking"
 import "./style.css"
 import { VoicePanel } from "./voice-panel.tsx"
+import { accountSchema } from "../../../packages/core/src/model.ts"
 import { parseCadCents } from "../../../packages/core/src/money.ts"
 
 const client = new ApolloClient({
@@ -179,7 +180,7 @@ function App() {
   return <Workspace person={person} signOut={signOut} />
 }
 
-function Workspace({
+export function Workspace({
   person,
   signOut,
 }: {
@@ -210,8 +211,17 @@ function Workspace({
   const [editAmount, setEditAmount] = useState("")
   const [editAccount, setEditAccount] = useState("")
   const amendmentCents = parseCadCents(editAmount)
+  const parsedAccount = accountSchema.safeParse(editAccount)
+  const normalizedEditAccount = parsedAccount.success ? parsedAccount.data : null
   const invoices = query.data?.invoices.map((i) => getFragmentData(InvoiceViewFragmentDoc, i)) ?? []
   const invoice = invoices.find((i) => i.id === selected) ?? invoices[0]
+  const hasAmendmentChange = Boolean(
+    invoice?.proposal &&
+    amendmentCents !== null &&
+    normalizedEditAccount !== null &&
+    (amendmentCents !== invoice.proposal.amountCents ||
+      normalizedEditAccount !== invoice.proposal.beneficiaryAccount),
+  )
   const operator = person.role === "operator"
   const priorApproval = invoice?.events.findLast(
     (entry) => entry.kind === "PAYMENT_APPROVED" && entry.revision < invoice.revision,
@@ -655,8 +665,10 @@ function Workspace({
                     isExpanded={edit}
                     onExpandedChange={(open) => {
                       setEdit(open)
-                      setEditAmount(String(invoice.proposal!.amountCents / 100))
-                      setEditAccount(invoice.proposal!.beneficiaryAccount)
+                      if (open && invoice.proposal) {
+                        setEditAmount((invoice.proposal.amountCents / 100).toFixed(2))
+                        setEditAccount(invoice.proposal.beneficiaryAccount)
+                      }
                     }}
                   >
                     <Button slot="trigger" className="disclosure-trigger">
@@ -678,22 +690,36 @@ function Workspace({
                             Enter 0.01 to 1000000.00 with up to two decimal places.
                           </FieldError>
                         </TextField>
-                        <TextField value={editAccount} onChange={setEditAccount}>
+                        <TextField
+                          value={editAccount}
+                          onChange={setEditAccount}
+                          isInvalid={editAccount !== "" && normalizedEditAccount === null}
+                        >
                           <Label>Destination account</Label>
                           <Input />
+                          <FieldError>
+                            Enter a valid destination account of 6 to 100 characters.
+                          </FieldError>
                         </TextField>
                         <Button
                           className="secondary"
-                          isDisabled={!!busy || amendmentCents === null}
+                          isDisabled={
+                            !!busy ||
+                            amendmentCents === null ||
+                            normalizedEditAccount === null ||
+                            !hasAmendmentChange
+                          }
                           onPress={() =>
                             vars &&
                             amendmentCents !== null &&
+                            normalizedEditAccount !== null &&
+                            hasAmendmentChange &&
                             void act("Saving amendment and invalidating previous approval…", () =>
                               revise({
                                 variables: {
                                   ...vars,
                                   amountCents: amendmentCents,
-                                  beneficiaryAccount: editAccount,
+                                  beneficiaryAccount: normalizedEditAccount,
                                 },
                               }),
                             )
@@ -838,14 +864,17 @@ function StatusBanner({ invoice }: { invoice: InvoiceViewFragment }) {
 }
 
 import { InvoiceViewFragmentDoc } from "./graphql/generated/graphql"
-const root = document.getElementById("root")
-if (!root) throw new Error("Application root is missing")
-const reactRoot: Root = import.meta.hot?.data.reactRoot ?? createRoot(root)
-if (import.meta.hot) import.meta.hot.data.reactRoot = reactRoot
-reactRoot.render(
-  <React.StrictMode>
-    <ApolloProvider client={client}>
-      <App />
-    </ApolloProvider>
-  </React.StrictMode>,
-)
+const root = typeof document !== "undefined" ? document.getElementById("root") : null
+if (root) {
+  const reactRoot: Root = import.meta.hot?.data.reactRoot ?? createRoot(root)
+  if (import.meta.hot) import.meta.hot.data.reactRoot = reactRoot
+  reactRoot.render(
+    <React.StrictMode>
+      <ApolloProvider client={client}>
+        <App />
+      </ApolloProvider>
+    </React.StrictMode>,
+  )
+} else if (!import.meta.env.VITEST) {
+  throw new Error("Application root is missing")
+}

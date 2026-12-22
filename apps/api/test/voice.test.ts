@@ -387,6 +387,9 @@ it("reports missing configuration and rejects oversized recordings without a pro
     body: new Uint8Array(2_100_001),
   })
   expect(response.status).toBe(413)
+  expect(await response.json()).toEqual({
+    error: "Audio recording exceeds the 2 MB upload limit",
+  })
   expect(fetcher).not.toHaveBeenCalled()
 })
 

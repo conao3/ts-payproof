@@ -25,7 +25,7 @@ export default defineConfig({
   },
   test: {
     root: ".",
-    include: ["packages/*/test/**/*.test.ts", "apps/*/test/**/*.test.ts"],
+    include: ["packages/*/test/**/*.test.ts", "apps/*/test/**/*.test.{ts,tsx}"],
     maxWorkers: 4,
   },
   run: {
