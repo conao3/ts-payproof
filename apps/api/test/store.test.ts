@@ -1,15 +1,23 @@
 import { expect, it, vi } from "vite-plus/test"
 import { MongoServerError, type Db, type MongoClient } from "mongodb"
-import { createStore } from "../src/store.ts"
+import {
+  MAX_INVOICE_DENIALS,
+  SECURITY_EVENT_TTL_SECONDS,
+  createStore,
+  initializeDatabase,
+} from "../src/store.ts"
 import {
   digest,
+  paymentHash,
   type Actor,
   type Invoice,
+  type Payment,
   type Proposal,
   type Vendor,
 } from "../../../packages/core/src/model.ts"
 
 const operator: Actor = { id: "synthetic-operator", tenant: "synthetic", role: "operator" }
+const approver: Actor = { id: "synthetic-approver", tenant: "synthetic", role: "approver" }
 const agent: Actor = { id: "synthetic-agent", tenant: "synthetic", role: "agent" }
 const email = "A synthetic supplier invoice for 1.01 CAD"
 const key = "synthetic-submission-key"
@@ -59,20 +67,29 @@ function fixture() {
     findOne: vi.fn<() => Promise<Invoice | null>>(),
     insertOne: vi.fn(),
     findOneAndUpdate: vi.fn(),
-    updateOne: vi.fn(),
+    updateOne: vi.fn<
+      (
+        _filter: unknown,
+        _update?: { $push?: { events?: Invoice["events"][number] } },
+      ) => Promise<{ matchedCount: number }>
+    >(async () => ({ matchedCount: 1 })),
+  }
+  const securityEvents = {
+    insertOne: vi.fn(async () => ({ acknowledged: true })),
   }
   const collections = {
     invoices,
     vendors: { findOne: vi.fn(async () => vendor) },
     principals: {
       findOne: vi.fn(async ({ _id }: { _id: string }) => ({
-        ...(_id === operator.id ? operator : agent),
+        ...(_id === operator.id ? operator : _id === approver.id ? approver : agent),
         _id,
         enabled: true,
         policyRevision: 1,
         fence: 0,
       })),
     },
+    security_events: securityEvents,
   }
   // Substitute only the driver boundary; execute the production store functions.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Mock only the MongoDB methods exercised below.
@@ -84,7 +101,7 @@ function fixture() {
   const client = {
     withSession: (fn: (value: typeof session) => unknown) => fn(session),
   } as unknown as MongoClient
-  return { store: createStore(client, db), invoices }
+  return { store: createStore(client, db), invoices, securityEvents }
 }
 
 it("turns uniqueness conflicts into a stable duplicate error without driver details", async () => {
@@ -141,4 +158,93 @@ it("records failures against the matching extraction revision and updates its ti
       $push: { events: expect.objectContaining({ kind: "AGENT_FAILED", revision: 2 }) },
     },
   )
+})
+
+it("caps per-invoice ACTION_DENIED events and spills excess denials to TTL-backed security_events", async () => {
+  const { store, invoices, securityEvents } = fixture()
+  const current = invoice(1, "approved")
+  invoices.findOne.mockImplementation(async () => structuredClone(current))
+  invoices.updateOne.mockImplementation(
+    async (_filter: unknown, update?: { $push?: { events?: Invoice["events"][number] } }) => {
+      if (update?.$push?.events) current.events.push(update.$push.events)
+      return { matchedCount: 1 }
+    },
+  )
+  for (let i = 0; i < MAX_INVOICE_DENIALS + 5; i++) {
+    await store.deny(operator, current._id, "Payment revision changed")
+  }
+  expect(current.events.filter((entry) => entry.kind === "ACTION_DENIED")).toHaveLength(
+    MAX_INVOICE_DENIALS,
+  )
+  expect(securityEvents.insertOne).toHaveBeenCalledTimes(5)
+  expect(securityEvents.insertOne).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: "ACTION_DENIED",
+      at: expect.any(Date),
+      tenant: operator.tenant,
+      targetId: current._id,
+    }),
+  )
+})
+
+it("creates and upgrades the security_events TTL index during database initialization", async () => {
+  const securityCreateIndex = vi
+    .fn()
+    .mockRejectedValueOnce(new MongoServerError({ code: 85, message: "IndexOptionsConflict" }))
+    .mockResolvedValueOnce("at_1")
+  const dropIndex = vi.fn(async () => {})
+  const otherCreateIndex = vi.fn(async () => "ok")
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Mock database DDL calls for TTL index setup.
+  const db = {
+    listCollections: () => ({ hasNext: async () => true }),
+    createCollection: vi.fn(),
+    command: vi.fn(async () => ({ ok: 1 })),
+    collection: (name: string) =>
+      name === "security_events"
+        ? { createIndex: securityCreateIndex, dropIndex }
+        : { createIndex: otherCreateIndex },
+  } as unknown as Db
+  await initializeDatabase(db)
+  expect(dropIndex).toHaveBeenCalledWith("at_1")
+  expect(securityCreateIndex).toHaveBeenLastCalledWith(
+    { at: 1 },
+    { expireAfterSeconds: SECURITY_EVENT_TTL_SECONDS },
+  )
+})
+
+it("refuses finishDispatch when a concurrent reload is not confirmed paid for the active operationId", async () => {
+  const { store, invoices } = fixture()
+  const dispatching: Invoice = {
+    ...invoice(1, "dispatching"),
+    proposal,
+    vendor,
+    operationId: "op-active",
+  }
+  dispatching.approval = {
+    actorId: approver.id,
+    at: dispatching.createdAt,
+    payloadHash: paymentHash(dispatching),
+  }
+  const payment: Payment = {
+    _id: `${dispatching.tenant}:${dispatching.operationId}`,
+    tenant: dispatching.tenant,
+    operationId: "op-active",
+    invoiceId: dispatching._id,
+    payloadHash: paymentHash(dispatching),
+    amountCents: proposal.amountCents,
+    currency: "CAD",
+    beneficiaryAccount: proposal.beneficiaryAccount,
+    receipt: "SIM-1",
+    recordedAt: dispatching.createdAt,
+  }
+  invoices.findOneAndUpdate.mockResolvedValueOnce(null)
+  invoices.findOne.mockResolvedValueOnce(dispatching)
+  await expect(store.finishDispatch(agent, dispatching, payment)).rejects.toMatchObject({
+    code: "PAYMENT_UNCERTAIN",
+  })
+
+  const concurrentlyPaid: Invoice = { ...dispatching, status: "paid", payment }
+  invoices.findOneAndUpdate.mockResolvedValueOnce(null)
+  invoices.findOne.mockResolvedValueOnce(concurrentlyPaid)
+  await expect(store.finishDispatch(agent, dispatching, payment)).resolves.toEqual(concurrentlyPaid)
 })

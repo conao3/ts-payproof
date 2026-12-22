@@ -474,3 +474,37 @@ it("constrains model evidence limits and still rejects oversized answers without
     warning.mockRestore()
   }
 })
+
+it("records security denials when voice requests fail authentication or authorization", async () => {
+  const { store, disable } = fixture()
+  const fetcher = vi.fn<typeof fetch>()
+  const onDeny = vi.fn(async () => {})
+  const app = new Hono()
+  app.route("/api/voice", createVoiceRoutes(store, config, fetcher, onDeny))
+
+  const unauth = await app.request("/api/voice/query", request(null))
+  expect(unauth.status).toBe(401)
+  expect(onDeny).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "unauthenticated" }),
+    null,
+    "Sign in to ask about this invoice",
+  )
+
+  onDeny.mockClear()
+  const crossTenant = await app.request(
+    "/api/voice/query",
+    request({ ...operator, tenant: "other" }),
+  )
+  expect(crossTenant.status).toBe(404)
+  expect(onDeny).toHaveBeenCalledWith(
+    expect.objectContaining({ tenant: "other" }),
+    invoiceId,
+    "Invoice not found",
+  )
+
+  onDeny.mockClear()
+  disable()
+  const disabled = await app.request("/api/voice/query", request(operator))
+  expect(disabled.status).toBe(403)
+  expect(onDeny).toHaveBeenCalledWith(operator, null, "This identity is disabled or unavailable")
+})

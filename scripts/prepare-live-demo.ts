@@ -91,16 +91,18 @@ export async function prepareLiveDemo({ unprocessed = false } = {}) {
           id: created.id,
         }),
       ).invoice
-  const ledgerClient = new MongoClient(z.string().min(1).parse(process.env.PAYMENT_MONGODB_URI))
-  await ledgerClient.connect()
+  const ledgerClient = new MongoClient(z.string().min(1).parse(process.env.PAYMENT_MONGODB_URI), {
+    serverSelectionTimeoutMS: 15_000,
+  })
   let ledgerCount: number
   try {
+    await ledgerClient.connect()
     ledgerCount = await ledgerClient
       .db(z.string().min(1).parse(process.env.PAYMENT_MONGODB_DB))
       .collection("mock_payments")
       .countDocuments({ invoiceId: invoice.id })
   } finally {
-    await ledgerClient.close()
+    await ledgerClient.close().catch(() => {})
   }
   if (ledgerCount !== 0) throw new Error("A newly prepared fixture unexpectedly has a payment")
   const record = {

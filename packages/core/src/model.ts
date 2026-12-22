@@ -106,7 +106,15 @@ export type Invoice = {
   error: string | null
 }
 
-export function digest(value: unknown): string {
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly JsonValue[]
+  | { readonly [key: string]: JsonValue }
+
+export function digest(value: JsonValue): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex")
 }
 

@@ -20,6 +20,18 @@ export type GraphQLContext = { actor: Actor | null; session: (value: string | nu
 export const typeDefs = readFileSync("schema.graphql", "utf8")
 const idSchema = z.uuid()
 const revisionSchema = z.number().int().nonnegative()
+const DENIAL_CODES = new Set<PayProofError["code"]>([
+  "FORBIDDEN",
+  "UNAUTHENTICATED",
+  "CONFLICT",
+  "NOT_FOUND",
+])
+const unauthenticatedActor: Actor = {
+  id: "unauthenticated",
+  tenant: demoTenant,
+  role: "operator",
+}
+
 function input<T>(schema: z.ZodType<T>, value: unknown, field: string, hint: string): T {
   const result = schema.safeParse(value)
   if (!result.success) throw new PayProofError("BAD_USER_INPUT", hint, field)
@@ -37,9 +49,18 @@ const viewer = (actor: Actor) => ({
 export type GraphQLStore = Omit<Store, "db" | "accountChanged">
 export function createResolvers(store: GraphQLStore, config: Config): Resolvers {
   async function identity(context: GraphQLContext): Promise<Actor> {
-    if (!context.actor) throw new PayProofError("UNAUTHENTICATED", "Sign in to continue")
-    const p = await store.principal(context.actor)
-    return { id: p.id, tenant: p.tenant, role: p.role }
+    if (!context.actor) {
+      await store.deny(unauthenticatedActor, null, "Sign in to continue")
+      throw new PayProofError("UNAUTHENTICATED", "Sign in to continue")
+    }
+    try {
+      const p = await store.principal(context.actor)
+      return { id: p.id, tenant: p.tenant, role: p.role }
+    } catch (error) {
+      if (error instanceof PayProofError && DENIAL_CODES.has(error.code))
+        await store.deny(context.actor, null, error.message)
+      throw error
+    }
   }
   async function action<T>(
     context: GraphQLContext,
@@ -47,11 +68,12 @@ export function createResolvers(store: GraphQLStore, config: Config): Resolvers 
     operation: (actor: Actor) => Promise<T>,
   ): Promise<T> {
     const actor = await identity(context)
-    invoiceId(id, "invoiceId")
+    const targetId = invoiceId(id, "invoiceId")
     try {
       return await operation(actor)
     } catch (error) {
-      if (error instanceof PayProofError) await store.deny(actor, id, error.message)
+      if (error instanceof PayProofError && DENIAL_CODES.has(error.code))
+        await store.deny(actor, targetId, error.message)
       throw error
     }
   }
@@ -69,24 +91,42 @@ export function createResolvers(store: GraphQLStore, config: Config): Resolvers 
       invoices: async (_, __, context) => store.list(await identity(context)),
       invoice: async (_, args, context) => {
         const actor = await identity(context)
-        return store.get(actor, invoiceId(args.id, "id"))
+        const targetId = invoiceId(args.id, "id")
+        try {
+          return await store.get(actor, targetId)
+        } catch (error) {
+          if (error instanceof PayProofError && DENIAL_CODES.has(error.code))
+            await store.deny(actor, targetId, error.message)
+          throw error
+        }
       },
       vendors: async (_, __, context) => store.vendorList(await identity(context)),
     },
     Mutation: {
       login: async (_, args, context) => {
         const keyResult = z.string().min(16).max(300).safeParse(args.accessKey)
-        if (!keyResult.success)
+        if (!keyResult.success) {
+          await store.deny(unauthenticatedActor, null, "Invalid access key login attempt")
           throw new PayProofError("UNAUTHENTICATED", "That access key is not valid")
+        }
         const key = keyResult.data
         const role = equalSecret(key, config.OPERATOR_ACCESS_KEY)
           ? "operator"
           : equalSecret(key, config.APPROVER_ACCESS_KEY)
             ? "approver"
             : null
-        if (!role) throw new PayProofError("UNAUTHENTICATED", "That access key is not valid")
+        if (!role) {
+          await store.deny(unauthenticatedActor, null, "Invalid access key login attempt")
+          throw new PayProofError("UNAUTHENTICATED", "That access key is not valid")
+        }
         const actor: Actor = { id: `${demoTenant}-${role}`, tenant: demoTenant, role }
-        await store.principal(actor)
+        try {
+          await store.principal(actor)
+        } catch (error) {
+          if (error instanceof PayProofError && DENIAL_CODES.has(error.code))
+            await store.deny(actor, null, error.message)
+          throw error
+        }
         context.session(signSession(actor, config.SESSION_SIGNING_KEY))
         return viewer(actor)
       },
@@ -96,28 +136,32 @@ export function createResolvers(store: GraphQLStore, config: Config): Resolvers 
       },
       submitInvoiceEmail: async (_, args, context) => {
         const actor = await identity(context)
-        return store.submit(
-          actor,
-          input(
-            z
-              .string()
-              .max(30_000)
-              .refine((email) => email.trim().length >= 20),
-            args.email,
-            "email",
-            "Provide an invoice email with at least 20 characters of content and at most 30,000 characters overall",
-          ),
-          input(
-            z
-              .string()
-              .min(10)
-              .max(100)
-              .refine((key) => key.trim().length > 0),
-            args.idempotencyKey,
-            "idempotencyKey",
-            "Use a non-blank submission key of 10 to 100 characters",
-          ),
+        const emailText = input(
+          z
+            .string()
+            .max(30_000)
+            .refine((email) => email.trim().length >= 20),
+          args.email,
+          "email",
+          "Provide an invoice email with at least 20 characters of content and at most 30,000 characters overall",
         )
+        const submissionKey = input(
+          z
+            .string()
+            .min(10)
+            .max(100)
+            .refine((key) => key.trim().length > 0),
+          args.idempotencyKey,
+          "idempotencyKey",
+          "Use a non-blank submission key of 10 to 100 characters",
+        )
+        try {
+          return await store.submit(actor, emailText, submissionKey)
+        } catch (error) {
+          if (error instanceof PayProofError && DENIAL_CODES.has(error.code))
+            await store.deny(actor, null, error.message)
+          throw error
+        }
       },
       runInvoiceAgent: (_, args, context) =>
         action(context, args.invoiceId, (actor) =>

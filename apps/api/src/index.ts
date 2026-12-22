@@ -43,7 +43,10 @@ export function createApiApp(store: GraphQLStore, db: Pick<Db, "command">, confi
   })
   const graphql = createGraphQLRoutes(store, config)
   app.route("/", graphql.app)
-  app.route("/api/voice", createVoiceRoutes({ principal: store.principal, get: store.get }, config))
+  app.route(
+    "/api/voice",
+    createVoiceRoutes({ principal: store.principal, get: store.get }, config, fetch, store.deny),
+  )
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404))
   app.use("/*", serveStatic({ root: "./dist/web" }))
   app.get("*", serveStatic({ path: "./dist/web/index.html" }))
@@ -57,13 +60,29 @@ const isMain = Boolean(
 if (isMain) {
   const config = readConfig()
   const client = new MongoClient(config.MONGODB_URI, { serverSelectionTimeoutMS: 15_000 })
-  await client.connect()
-  const db = client.db(config.MONGODB_DB)
-  await db.command({ ping: 1 })
-  await initializeDatabase(db)
-  await seedDatabase(db)
-  const store = createStore(client, db)
-  const { app } = createApiApp(store, db, config)
-  serve({ fetch: app.fetch, port: config.API_PORT, hostname: "127.0.0.1" })
-  console.log(`PayProof listening on http://127.0.0.1:${config.API_PORT}`)
+  try {
+    await client.connect()
+    const db = client.db(config.MONGODB_DB)
+    await db.command({ ping: 1 })
+    await initializeDatabase(db)
+    await seedDatabase(db)
+    const store = createStore(client, db)
+    const { app, server: apollo } = createApiApp(store, db, config)
+    const httpServer = serve({ fetch: app.fetch, port: config.API_PORT, hostname: "127.0.0.1" })
+    console.log(`PayProof listening on http://127.0.0.1:${config.API_PORT}`)
+
+    let shuttingDown = false
+    const shutdown = async () => {
+      if (shuttingDown) return
+      shuttingDown = true
+      await new Promise<void>((resolveClose) => httpServer.close(() => resolveClose()))
+      await apollo.stop().catch(() => {})
+      await client.close().catch(() => {})
+    }
+    process.once("SIGINT", () => void shutdown())
+    process.once("SIGTERM", () => void shutdown())
+  } catch (error) {
+    await client.close().catch(() => {})
+    throw error
+  }
 }

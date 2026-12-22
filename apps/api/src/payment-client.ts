@@ -86,25 +86,43 @@ export async function dispatchPayment(
   if (invoice.status === "paid") return invoice
   if (!invoice.operationId)
     throw new PayProofError("PAYMENT_UNCERTAIN", "No authorized payment operation exists")
+  let recordFailure: unknown
   try {
     let payment = await lookupPayment(config, invoice.tenant, invoice.operationId)
     if (!payment) {
       try {
         payment = await recordPayment(config, invoice)
-      } catch {
+      } catch (error) {
+        recordFailure = error
         payment = await lookupPayment(config, invoice.tenant, invoice.operationId)
       }
     }
-    if (!payment) throw new Error("No ledger receipt returned")
+    if (!payment)
+      throw new Error(
+        "No ledger receipt returned",
+        recordFailure !== undefined ? { cause: recordFailure } : undefined,
+      )
     return await store.finishDispatch(agent, invoice, payment)
   } catch (error) {
-    await store.audit(
-      agent,
-      invoiceId,
-      "DISPATCH_UNCERTAIN",
-      "Awaiting independent confirmation from simulated ledger. The same operation ID will be reused",
-    )
-    if (error instanceof PayProofError) throw error
+    const isReceiptMismatch =
+      error instanceof PayProofError &&
+      error.message.includes("does not match the approved instruction")
+    try {
+      await store.audit(
+        agent,
+        invoiceId,
+        isReceiptMismatch ? "DISPATCH_MISMATCH" : "DISPATCH_UNCERTAIN",
+        isReceiptMismatch
+          ? "Simulated ledger receipt did not match the approved payment instruction"
+          : "Awaiting independent confirmation from simulated ledger. The same operation ID will be reused",
+      )
+    } catch {
+      // Preserve the primary dispatch failure even if secondary audit logging fails.
+    }
+    if (error instanceof PayProofError) {
+      if (error.cause !== undefined || recordFailure === undefined) throw error
+      throw new PayProofError(error.code, error.message, error.field, { cause: recordFailure })
+    }
     throw new PayProofError(
       "PAYMENT_UNCERTAIN",
       "Payment result is uncertain. Retry to verify the same operation; a new payment will not be created",

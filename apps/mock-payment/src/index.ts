@@ -106,11 +106,31 @@ const isMain = Boolean(
 if (isMain) {
   const config = readPaymentConfig()
   const client = new MongoClient(config.PAYMENT_MONGODB_URI, { serverSelectionTimeoutMS: 15_000 })
-  await client.connect()
-  const db = client.db(config.PAYMENT_MONGODB_DB)
-  await db.command({ ping: 1 })
-  await initializePaymentDatabase(db)
-  const { app } = createPaymentApp(db, config)
-  serve({ fetch: app.fetch, port: config.PAYMENT_PORT, hostname: "127.0.0.1" })
-  console.log(`Simulated payment ledger listening on http://127.0.0.1:${config.PAYMENT_PORT}`)
+  try {
+    await client.connect()
+    const db = client.db(config.PAYMENT_MONGODB_DB)
+    await db.command({ ping: 1 })
+    await initializePaymentDatabase(db)
+    const { app, server: apollo } = createPaymentApp(db, config)
+    const httpServer = serve({
+      fetch: app.fetch,
+      port: config.PAYMENT_PORT,
+      hostname: "127.0.0.1",
+    })
+    console.log(`Simulated payment ledger listening on http://127.0.0.1:${config.PAYMENT_PORT}`)
+
+    let shuttingDown = false
+    const shutdown = async () => {
+      if (shuttingDown) return
+      shuttingDown = true
+      await new Promise<void>((resolveClose) => httpServer.close(() => resolveClose()))
+      await apollo.stop().catch(() => {})
+      await client.close().catch(() => {})
+    }
+    process.once("SIGINT", () => void shutdown())
+    process.once("SIGTERM", () => void shutdown())
+  } catch (error) {
+    await client.close().catch(() => {})
+    throw error
+  }
 }

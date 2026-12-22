@@ -254,6 +254,39 @@ describe("HTTP payment dispatch and idempotent ledger reconciliation", () => {
     })
     expect(readCurrent().status).toBe("dispatching")
     expect(readCurrent().payment).toBeNull()
+    expect(readCurrent().events.map((entry) => entry.kind)).toContain("DISPATCH_MISMATCH")
+    expect(readCurrent().events.map((entry) => entry.kind)).not.toContain("DISPATCH_UNCERTAIN")
+  })
+
+  it("preserves PAYMENT_UNCERTAIN and recordPayment cause even when store.audit fails", async () => {
+    const invoice = dispatchingInvoice()
+    server.use(
+      http.post(config.MOCK_PAYMENT_API_URL, async ({ request }) => {
+        const body = z.object({ query: z.string() }).parse(await request.json())
+        if (body.query.includes("query Receipt")) {
+          return HttpResponse.json({ data: { payment: null } })
+        }
+        return new HttpResponse(null, { status: 502 })
+      }),
+    )
+    const { store } = storeFixture(invoice)
+    const failingStore = {
+      ...store,
+      audit: vi.fn(async () => {
+        throw new Error("secondary audit write failed")
+      }),
+    }
+    let caught: unknown
+    try {
+      await dispatchPayment(failingStore, config, operator, invoice._id, invoice.revision)
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toMatchObject({ code: "PAYMENT_UNCERTAIN" })
+    if (!(caught instanceof Error) || !(caught.cause instanceof Error))
+      throw new Error("Expected preserved Error cause chain")
+    const nested = caught.cause.cause instanceof Error ? caught.cause.cause : caught.cause
+    expect(nested.message).toContain("HTTP 502")
   })
 
   it("returns an already paid invoice idempotently without contacting the ledger", async () => {

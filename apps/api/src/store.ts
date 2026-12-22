@@ -24,6 +24,8 @@ import {
 import { PayProofError } from "../../../packages/core/src/errors.ts"
 
 export const demoTenant = "maple-ridge"
+export const MAX_INVOICE_DENIALS = 10
+export const SECURITY_EVENT_TTL_SECONDS = 90 * 24 * 60 * 60
 export function event(actor: Actor, kind: string, reason: string, revision: number): AuditEvent {
   return { id: randomUUID(), at: new Date().toISOString(), actor: actor.id, kind, reason, revision }
 }
@@ -69,7 +71,20 @@ export async function initializeDatabase(db: Db): Promise<void> {
       { unique: true, partialFilterExpression: { "proposal.invoiceNumber": { $type: "string" } } },
     )
   await db.collection("vendors").createIndex({ tenant: 1, name: 1 }, { unique: true })
-  await db.collection("security_events").createIndex({ at: 1 })
+  try {
+    await db
+      .collection("security_events")
+      .createIndex({ at: 1 }, { expireAfterSeconds: SECURITY_EVENT_TTL_SECONDS })
+  } catch (error) {
+    if (error instanceof MongoServerError && error.code === 85) {
+      await db.collection("security_events").dropIndex("at_1")
+      await db
+        .collection("security_events")
+        .createIndex({ at: 1 }, { expireAfterSeconds: SECURITY_EVENT_TTL_SECONDS })
+    } else {
+      throw error
+    }
+  }
 }
 
 export async function seedDatabase(db: Db): Promise<void> {
@@ -138,16 +153,19 @@ export function createStore(client: MongoClient, db: Db) {
   async function deny(actor: Actor, id: string | null, reason: string): Promise<void> {
     const current = id ? await invoices.findOne({ _id: id, tenant: actor.tenant }) : null
     const entry = event(actor, "ACTION_DENIED", reason, current?.revision ?? 0)
-    if (current) {
+    const deniedCount = current
+      ? current.events.filter((existing) => existing.kind === "ACTION_DENIED").length
+      : 0
+    if (current && deniedCount < MAX_INVOICE_DENIALS) {
       const result = await invoices.updateOne(
-        { _id: current._id, tenant: actor.tenant },
+        { _id: current._id, tenant: actor.tenant, "events.199": { $exists: false } },
         { $push: { events: entry } },
       )
       if (result.matchedCount) return
     }
     await db
       .collection("security_events")
-      .insertOne({ ...entry, tenant: actor.tenant, targetId: id })
+      .insertOne({ ...entry, at: new Date(), tenant: actor.tenant, targetId: id })
   }
   async function submit(
     actor: Actor,
@@ -570,7 +588,13 @@ export function createStore(client: MongoClient, db: Db) {
       },
       { returnDocument: "after" },
     )
-    return updated ?? get(actor, invoice._id)
+    const confirmed = updated ?? (await get(actor, invoice._id))
+    if (confirmed.status !== "paid" || confirmed.payment?.operationId !== invoice.operationId)
+      throw new PayProofError(
+        "PAYMENT_UNCERTAIN",
+        "Payment confirmation was not recorded for the active operation",
+      )
+    return confirmed
   }
   return {
     db,

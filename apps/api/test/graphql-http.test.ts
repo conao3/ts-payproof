@@ -467,3 +467,72 @@ it("applies global security headers, returns JSON 404 for unknown /api/* routes,
     await api.server.stop()
   }
 })
+
+it("records security denials on failed login, disabled principal, and forbidden submit without logging secrets or duplicating operational failures", async () => {
+  const wrongSecret = "wrong-secret-access-key-that-must-never-be-logged"
+  const badLogin = await graph(
+    "mutation Login($key: String!) { login(accessKey: $key) { role } }",
+    { key: wrongSecret },
+  )
+  expect(await badLogin.json()).toMatchObject({
+    errors: [{ extensions: { code: "UNAUTHENTICATED" } }],
+  })
+  expect(store.deny).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "unauthenticated" }),
+    null,
+    expect.any(String),
+  )
+  expect(JSON.stringify(store.deny.mock.calls)).not.toContain(wrongSecret)
+
+  store.deny.mockClear()
+  const cookie = await signIn()
+  const negativeRevision = await graph(
+    reviseQuery,
+    { id, rev: -1, cents: 101, account: "CA-DEMO-001-0042" },
+    cookie,
+  )
+  expect(await negativeRevision.json()).toMatchObject({
+    errors: [{ extensions: { code: "BAD_USER_INPUT", field: "expectedRevision" } }],
+  })
+  expect(store.deny).not.toHaveBeenCalled()
+
+  store.startExtraction.mockRejectedValueOnce(
+    new PayProofError("AGENT_UNAVAILABLE", "Language model request failed (HTTP 503)"),
+  )
+  const agentUnavailable = await graph(
+    "mutation Run($id: ID!, $rev: Int!) { runInvoiceAgent(invoiceId: $id, expectedRevision: $rev) { id } }",
+    { id, rev: 0 },
+    cookie,
+  )
+  expect(await agentUnavailable.json()).toMatchObject({
+    errors: [{ extensions: { code: "AGENT_UNAVAILABLE" } }],
+  })
+  expect(store.deny).not.toHaveBeenCalled()
+
+  store.principal.mockRejectedValueOnce(
+    new PayProofError("FORBIDDEN", "This identity is disabled or unavailable"),
+  )
+  const disabledCall = await graph(invoiceQuery, { id }, cookie)
+  expect(await disabledCall.json()).toMatchObject({
+    errors: [{ extensions: { code: "FORBIDDEN" } }],
+  })
+  expect(store.deny).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "maple-ridge-operator" }),
+    null,
+    "This identity is disabled or unavailable",
+  )
+
+  store.deny.mockClear()
+  store.submit.mockRejectedValueOnce(
+    new PayProofError("FORBIDDEN", "This identity does not have permission for that action"),
+  )
+  const forbiddenSubmit = await graph(submitQuery, { email, key: submission }, cookie)
+  expect(await forbiddenSubmit.json()).toMatchObject({
+    errors: [{ extensions: { code: "FORBIDDEN" } }],
+  })
+  expect(store.deny).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "maple-ridge-operator" }),
+    null,
+    "This identity does not have permission for that action",
+  )
+})

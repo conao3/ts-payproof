@@ -4,13 +4,13 @@ import { initializeDatabase, seedDatabase } from "./store.ts"
 const config = z
   .object({ MONGODB_URI: z.string().min(1), MONGODB_DB: z.string().min(1) })
   .parse(process.env)
-const client = new MongoClient(config.MONGODB_URI)
-await client.connect()
+const client = new MongoClient(config.MONGODB_URI, { serverSelectionTimeoutMS: 15_000 })
 try {
+  await client.connect()
   const db = client.db(config.MONGODB_DB)
   await initializeDatabase(db)
   await seedDatabase(db)
   console.log("Synthetic suppliers and demo principals are ready")
 } finally {
-  await client.close()
+  await client.close().catch(() => {})
 }
