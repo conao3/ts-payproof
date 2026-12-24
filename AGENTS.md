@@ -8,6 +8,8 @@
 - Backend: Hono, Apollo Server GraphQL (`/api/graphql`), read-only ElevenLabs/LLM voice Q&A (`/api/voice`), MongoDB Node driver, and Zod validation at every external boundary.
 - Frontend: React 19, React Aria Components, Tailwind CSS v4, Lucide icons, and Apollo Client.
 - Keep `apps/mock-payment` decoupled from `apps/api` internals; share pure domain types and cryptographic helpers through `packages/core`.
+- Define invoice state transitions only in `packages/core/src/workflow.ts` and keep them equal to the Lean model in `proofs/`.
+- Only `pnpm seed` (`apps/api/src/database.ts`) changes validation rules, indexes, and fixtures in the application database; the API only verifies them at startup.
 - Commit `schema.graphql` as the GraphQL source of truth; generated resolver and client types are ignored in Git and regenerated during checks.
 
 ## Language and style
@@ -22,3 +24,5 @@
 - Standard check (GraphQL codegen, formatting, type-aware lint, typecheck, and unit/protocol/UI/PBT tests): `nix develop --command vp run check`
 - Flake formatting and package build: `nix fmt -- --fail-on-change` and `nix build --no-link` (or `nix flake check`)
 - Live Atlas concurrency and transaction suite (requires `MONGODB_URI`): `nix develop --command pnpm test:atlas`
+- Lean model proofs: `nix build --no-link .#checks.x86_64-linux.proofs`; differential test against the model: `nix develop .#proofs --command pnpm test:oracle`
+- After changing `proofs/`, regenerate `proofs/vectors.txt` with `nix run .#oracle -- vectors`.

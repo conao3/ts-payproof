@@ -1,8 +1,8 @@
 packages:
   - apps/*
   - packages/*
-runtimeOnFail: ignore
-pmOnFail: ignore
+runtimeOnFail: error
+pmOnFail: error
 allowBuilds:
   "@apollo/protobufjs": false
 overrides:

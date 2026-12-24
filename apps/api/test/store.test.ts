@@ -1,11 +1,8 @@
 import { expect, it, vi } from "vite-plus/test"
 import { MongoServerError, type Db, type MongoClient } from "mongodb"
-import {
-  MAX_INVOICE_DENIALS,
-  SECURITY_EVENT_TTL_SECONDS,
-  createStore,
-  initializeDatabase,
-} from "../src/store.ts"
+import { SECURITY_EVENT_TTL_SECONDS, initializeDatabase } from "../src/database.ts"
+import { MAX_INVOICE_DENIALS, createStore } from "../src/store.ts"
+import { sealEvent, verifyAuditChain } from "../../../packages/core/src/audit.ts"
 import {
   digest,
   paymentHash,
@@ -18,6 +15,8 @@ import {
 
 const operator: Actor = { id: "synthetic-operator", tenant: "synthetic", role: "operator" }
 const approver: Actor = { id: "synthetic-approver", tenant: "synthetic", role: "approver" }
+const verifier: Actor = { id: "synthetic-verifier", tenant: "synthetic", role: "approver" }
+const lease = "2026-11-14T15:00:00.000Z"
 const agent: Actor = { id: "synthetic-agent", tenant: "synthetic", role: "agent" }
 const email = "A synthetic supplier invoice for 1.01 CAD"
 const key = "synthetic-submission-key"
@@ -67,12 +66,6 @@ function fixture() {
     findOne: vi.fn<() => Promise<Invoice | null>>(),
     insertOne: vi.fn(),
     findOneAndUpdate: vi.fn(),
-    updateOne: vi.fn<
-      (
-        _filter: unknown,
-        _update?: { $push?: { events?: Invoice["events"][number] } },
-      ) => Promise<{ matchedCount: number }>
-    >(async () => ({ matchedCount: 1 })),
   }
   const securityEvents = {
     insertOne: vi.fn(async () => ({ acknowledged: true })),
@@ -90,13 +83,22 @@ function fixture() {
     },
     principals: {
       findOne: vi.fn(async ({ _id }: { _id: string }) => ({
-        ...(_id === operator.id ? operator : _id === approver.id ? approver : agent),
+        ...(_id === operator.id
+          ? operator
+          : _id === approver.id
+            ? approver
+            : _id === verifier.id
+              ? verifier
+              : agent),
         _id,
         enabled: true,
         policyRevision: 1,
         fence: 0,
       })),
       updateOne: vi.fn(async () => ({ matchedCount: 1 })),
+      updateMany: vi.fn(async ({ _id }: { _id: { $in: string[] } }) => ({
+        matchedCount: _id.$in.length,
+      })),
     },
     security_events: securityEvents,
   }
@@ -115,13 +117,16 @@ function fixture() {
 
 it("turns uniqueness conflicts into a stable duplicate error without driver details", async () => {
   const { store, invoices } = fixture()
-  invoices.findOne.mockResolvedValueOnce(invoice(0, "extracting"))
+  invoices.findOne.mockResolvedValueOnce({
+    ...invoice(0, "extracting"),
+    extractingSince: lease,
+  })
   invoices.findOneAndUpdate.mockRejectedValueOnce(
     new MongoServerError({ code: 11000, message: "synthetic duplicate-key diagnostics" }),
   )
-  await expect(store.propose(agent, "synthetic-invoice", proposal)).rejects.toMatchObject({
+  await expect(store.propose(agent, "synthetic-invoice", proposal, lease)).rejects.toMatchObject({
     code: "DUPLICATE_INVOICE",
-    message: "An invoice with this number already exists for this supplier",
+    message: "An open or paid invoice with this number already exists for this supplier",
   })
 })
 
@@ -153,30 +158,67 @@ it.each(["dispatching", "paid"] as const)(
   },
 )
 
-it("records failures against the matching extraction revision and updates its timestamp", async () => {
+it("records a failure only for the run that owns the extraction lease", async () => {
   const { store, invoices } = fixture()
-  await store.extractionFailed(agent, "synthetic-invoice", 2, "Synthetic failure")
-  expect(invoices.updateOne).toHaveBeenCalledWith(
-    { _id: "synthetic-invoice", tenant: agent.tenant, revision: 2, status: "extracting" },
+  invoices.findOne.mockResolvedValue({ ...invoice(2, "extracting"), extractingSince: lease })
+  await store.extractionFailed(agent, "synthetic-invoice", "2026-11-14T14:00:00.000Z", "Stale run")
+  expect(invoices.findOneAndUpdate).not.toHaveBeenCalled()
+  invoices.findOneAndUpdate.mockResolvedValueOnce(invoice(2, "extraction_failed"))
+  await store.extractionFailed(agent, "synthetic-invoice", lease, "Synthetic failure")
+  expect(invoices.findOneAndUpdate).toHaveBeenCalledWith(
+    expect.objectContaining({ revision: 2, status: "extracting", extractingSince: lease }),
     {
       $set: {
         status: "extraction_failed",
+        extractingSince: null,
         error: "Synthetic failure",
         updatedAt: expect.any(String),
       },
       $push: { events: expect.objectContaining({ kind: "AGENT_FAILED", revision: 2 }) },
     },
+    expect.anything(),
   )
+})
+
+it("seals an audit event again when another entry was appended first", async () => {
+  const { store, invoices } = fixture()
+  const current = invoice(1, "approved")
+  const append = (event: Invoice["events"][number]) => ({
+    ...current,
+    events: [...current.events, sealEvent(current, event)],
+  })
+  const other = append({
+    id: "other",
+    at: lease,
+    actor: agent.id,
+    actorRole: "agent",
+    kind: "OTHER",
+    reason: "Concurrent entry",
+    revision: 1,
+  })
+  invoices.findOne.mockResolvedValueOnce(current).mockResolvedValueOnce(other)
+  invoices.findOneAndUpdate
+    .mockResolvedValueOnce(null)
+    .mockImplementationOnce(
+      async (_filter, update: { $push: { events: Invoice["events"][0] } }) => ({
+        ...other,
+        events: [...other.events, update.$push.events],
+      }),
+    )
+  await store.audit(agent, current._id, "NOTE", "Second entry")
+  const result = await invoices.findOneAndUpdate.mock.results[1]!.value
+  expect(result.events).toHaveLength(2)
+  expect(verifyAuditChain(result)).toMatchObject({ status: "valid", sealedEvents: 2 })
 })
 
 it("caps per-invoice ACTION_DENIED events and spills excess denials to TTL-backed security_events", async () => {
   const { store, invoices, securityEvents } = fixture()
   const current = invoice(1, "approved")
   invoices.findOne.mockImplementation(async () => structuredClone(current))
-  invoices.updateOne.mockImplementation(
-    async (_filter: unknown, update?: { $push?: { events?: Invoice["events"][number] } }) => {
-      if (update?.$push?.events) current.events.push(update.$push.events)
-      return { matchedCount: 1 }
+  invoices.findOneAndUpdate.mockImplementation(
+    async (_filter: unknown, update: { $push: { events: Invoice["events"][number] } }) => {
+      current.events.push(update.$push.events)
+      return structuredClone(current)
     },
   )
   for (let i = 0; i < MAX_INVOICE_DENIALS + 5; i++) {
@@ -247,14 +289,14 @@ it("refuses finishDispatch when a concurrent reload is not confirmed paid for th
     recordedAt: dispatching.createdAt,
   }
   invoices.findOneAndUpdate.mockResolvedValueOnce(null)
-  invoices.findOne.mockResolvedValueOnce(dispatching)
+  invoices.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce(dispatching)
   await expect(store.finishDispatch(agent, dispatching, payment)).rejects.toMatchObject({
     code: "PAYMENT_UNCERTAIN",
   })
 
   const concurrentlyPaid: Invoice = { ...dispatching, status: "paid", payment }
   invoices.findOneAndUpdate.mockResolvedValueOnce(null)
-  invoices.findOne.mockResolvedValueOnce(concurrentlyPaid)
+  invoices.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce(concurrentlyPaid)
   await expect(store.finishDispatch(agent, dispatching, payment)).resolves.toEqual(concurrentlyPaid)
 })
 
@@ -268,7 +310,7 @@ it("resyncs latest vendor and policy revisions during revise so verify, approve,
     policyRevision: 1,
   }
   state.verification = {
-    actorId: approver.id,
+    actorId: verifier.id,
     at: state.createdAt,
     contactRef: vendor.contactRef,
     evidence: "Confirmed earlier vendor revision with saved supplier phone",
@@ -283,7 +325,13 @@ it("resyncs latest vendor and policy revisions during revise so verify, approve,
   const updatedVendor: Vendor = { ...vendor, revision: 2 }
   collections.vendors.findOne.mockImplementation(async () => updatedVendor)
   collections.principals.findOne.mockImplementation(async ({ _id }: { _id: string }) => ({
-    ...(_id === operator.id ? operator : _id === approver.id ? approver : agent),
+    ...(_id === operator.id
+      ? operator
+      : _id === approver.id
+        ? approver
+        : _id === verifier.id
+          ? verifier
+          : agent),
     _id,
     enabled: true,
     policyRevision: 2,
@@ -323,8 +371,19 @@ it("resyncs latest vendor and policy revisions during revise so verify, approve,
   expect(revised.status).toBe("awaiting_verification")
   expect(revised.events.at(-1)?.actorRole).toBe("operator")
 
+  collections.vendors.findOne.mockResolvedValueOnce({ ...updatedVendor, revision: 3 })
+  await expect(
+    store.verify(
+      verifier,
+      revised._id,
+      revised.revision,
+      updatedVendor.contactRef,
+      "Checked a supplier record that has since changed",
+    ),
+  ).rejects.toThrow("Supplier or policy changed")
+
   const verified = await store.verify(
-    approver,
+    verifier,
     revised._id,
     revised.revision,
     updatedVendor.contactRef,
@@ -416,5 +475,5 @@ it("prevents store.audit from appending extraction events to an already cancelle
       revision: 1,
     }),
   ).rejects.toMatchObject({ code: "CONFLICT" })
-  expect(invoices.updateOne).not.toHaveBeenCalled()
+  expect(invoices.findOneAndUpdate).not.toHaveBeenCalled()
 })

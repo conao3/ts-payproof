@@ -34,7 +34,7 @@ export function readPaymentConfig(env: NodeJS.ProcessEnv = process.env): Payment
   return paymentConfigSchema.parse(env)
 }
 
-const typeDefs = `type Payment { id: ID!, tenant: String!, operationId: ID!, invoiceId: ID!, payloadHash: String!, amountCents: Int!, currency: String!, beneficiaryAccount: String!, receipt: String!, recordedAt: String! } input PaymentInput { tenant: String!, operationId: ID!, invoiceId: ID!, payloadHash: String!, amountCents: Int!, currency: String!, beneficiaryAccount: String! } type Query { payment(tenant: String!, operationId: ID!): Payment } type Mutation { recordPayment(input: PaymentInput!): Payment! }`
+const typeDefs = `type Payment { id: ID!, tenant: String!, operationId: ID!, invoiceId: ID!, payloadHash: String!, amountCents: Int!, currency: String!, beneficiaryAccount: String!, receipt: String!, recordedAt: String! } input PaymentInput { tenant: String!, operationId: ID!, invoiceId: ID!, payloadHash: String!, amountCents: Int!, currency: String!, beneficiaryAccount: String! } input VoidInput { tenant: String!, operationId: ID!, invoiceId: ID! } type VoidResult { voided: Boolean!, payment: Payment } type Query { payment(tenant: String!, operationId: ID!): Payment } type Mutation { recordPayment(input: PaymentInput!): Payment! voidOperation(input: VoidInput!): VoidResult! }`
 
 export function createPaymentApp(db: Db, config: Pick<PaymentConfig, "PAYMENT_API_KEY">) {
   const service = createPaymentService(db)
@@ -92,6 +92,7 @@ export function createPaymentApp(db: Db, config: Pick<PaymentConfig, "PAYMENT_AP
       },
       Mutation: {
         recordPayment: (_: unknown, args: { input: unknown }) => service.record(args.input),
+        voidOperation: (_: unknown, args: { input: unknown }) => service.voidOperation(args.input),
       },
     },
   })

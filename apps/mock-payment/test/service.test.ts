@@ -47,6 +47,33 @@ describe("simulated payment ledger service and HTTP boundary", () => {
     },
   )
 
+  it("keeps a voided operation unpaid and never voids a recorded payment", async () => {
+    const entries = new Map<string, unknown>()
+    const collection = {
+      findOne: async ({ _id }: { _id: string }) => entries.get(_id) ?? null,
+      insertOne: async (entry: { _id: string }) => {
+        if (entries.has(entry._id)) throw new MongoServerError({ code: 11000 })
+        entries.set(entry._id, entry)
+      },
+    }
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Mock only the collection methods used by the ledger.
+    const service = createPaymentService({ collection: () => collection } as unknown as Db)
+    const { tenant, operationId, invoiceId } = input
+    const target = { tenant, operationId, invoiceId }
+    expect(await service.voidOperation(target)).toEqual({ voided: true, payment: null })
+    expect(await service.voidOperation(target)).toEqual({ voided: true, payment: null })
+    expect(await service.find(tenant, operationId)).toBeNull()
+    await expect(service.record(input)).rejects.toThrow("voided")
+
+    const paidInput = { ...input, operationId: "8a4cf5b8-93a5-4a0e-9f6a-6f6a3b9b1c11" }
+    const payment = await service.record(paidInput)
+    const paidTarget = { ...target, operationId: paidInput.operationId }
+    expect(await service.voidOperation(paidTarget)).toEqual({ voided: false, payment })
+    await expect(service.voidOperation({ ...paidTarget, invoiceId: operationId })).rejects.toThrow(
+      "different invoice",
+    )
+  })
+
   it("enforces canonical account validation and initializes collection schema and invoiceId index", async () => {
     expect(
       paymentInputSchema.parse({ ...input, beneficiaryAccount: " ca-demo-001-0001 " })

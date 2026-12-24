@@ -1,6 +1,6 @@
 import { MongoClient } from "mongodb"
 import * as z from "zod"
-import { initializeDatabase, seedDatabase } from "./store.ts"
+import { initializeDatabase, seedDatabase } from "./database.ts"
 const config = z
   .object({ MONGODB_URI: z.string().min(1), MONGODB_DB: z.string().min(1) })
   .parse(process.env)

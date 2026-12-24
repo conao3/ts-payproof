@@ -114,9 +114,9 @@ export async function prepareLiveDemo({ unprocessed = false } = {}) {
     mode: unprocessed ? "unprocessed" : "held",
     nextAction: unprocessed
       ? "Select the newly received invoice and click Run invoice agent to extract it and show the changed-account hold."
-      : "Record independent verification using the separate approver.",
+      : "Record independent verification as one approver, then approve as the other.",
     preparationSeconds: Math.round((performance.now() - started) / 100) / 10,
-    humanVerificationText: `Synthetic roleplay: called saved Alex Chen at 555-0142 and confirmed ${invoiceNumber}, CAD 4,800.00, destination ending 7719.`,
+    humanVerificationText: `Synthetic roleplay: called saved Alex Chen at 555-0142 and confirmed ${invoiceNumber}, CAD 4,800.00, destination CA-DEMO-999-7719.`,
     reset:
       "Run pnpm demo:prepare --unprocessed for a fresh received LIVE- invoice, or pnpm demo:prepare for a held invoice. Previous invoices and ledger records are retained.",
   }

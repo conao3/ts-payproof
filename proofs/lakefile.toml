@@ -1,0 +1,9 @@
+name = "payproof-proofs"
+defaultTargets = ["Payproof", "oracle"]
+
+[[lean_lib]]
+name = "Payproof"
+
+[[lean_exe]]
+name = "oracle"
+root = "Oracle"

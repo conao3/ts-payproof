@@ -39,6 +39,7 @@ const config: Config = {
   SESSION_SIGNING_KEY: "test-only-signing-key-not-a-real-secret",
   OPERATOR_ACCESS_KEY: "test-only-operator",
   APPROVER_ACCESS_KEY: "test-only-approver",
+  SECOND_APPROVER_ACCESS_KEY: "synthetic-second-approver-key",
   APP_ORIGIN: "https://app.example.test",
   API_PORT: 4100,
 }
@@ -63,6 +64,7 @@ const proposal: Proposal = {
   beneficiaryAccount: "CA-DEMO-999-7719",
   reason: "Invoice requests new destination",
 }
+const lease = "2026-11-14T15:00:00.000Z"
 function fixture() {
   const invoice: Invoice = {
     _id: "invoice",
@@ -73,6 +75,7 @@ function fixture() {
     sourceHash: "test",
     revision: 0,
     status: "extracting",
+    extractingSince: lease,
     createdAt: "2026-11-14T15:00:00Z",
     updatedAt: "2026-11-14T15:00:00Z",
     proposal: null,
@@ -145,7 +148,7 @@ describe("real HTTP agent tool protocol with a controlled provider", () => {
     const result = await runAgent(store, config, operator, "invoice", 0)
     expect(turns).toBe(2)
     expect(store.lookupVendor).toHaveBeenCalledWith(agent, "Cedar")
-    expect(store.propose).toHaveBeenCalledWith(agent, "invoice", proposal)
+    expect(store.propose).toHaveBeenCalledWith(agent, "invoice", proposal, lease)
     expect(result.status).toBe("awaiting_verification")
     expect(result.proposal!.beneficiaryAccount).toBe("CA-DEMO-999-7719")
   })
@@ -191,7 +194,7 @@ describe("real HTTP agent tool protocol with a controlled provider", () => {
     expect(store.extractionFailed).toHaveBeenCalledWith(
       agent,
       "invoice",
-      0,
+      lease,
       "Language model output failed schema validation. No payment was proposed",
     )
   })
@@ -214,7 +217,7 @@ describe("real HTTP agent tool protocol with a controlled provider", () => {
     expect(store.extractionFailed).toHaveBeenCalledWith(
       agent,
       "invoice",
-      0,
+      lease,
       "Language model request failed (HTTP 503)",
     )
   })
@@ -235,7 +238,7 @@ describe("real HTTP agent tool protocol with a controlled provider", () => {
     expect(store.extractionFailed).toHaveBeenCalledWith(
       agent,
       "invoice",
-      0,
+      lease,
       "The language model did not provide a required tool call. Nothing was paid",
     )
   })
@@ -268,7 +271,7 @@ describe("real HTTP agent tool protocol with a controlled provider", () => {
       "invoice",
       "SUPPLIER_LOOKUP",
       expect.stringContaining("No saved supplier matched"),
-      { status: "extracting", revision: 0 },
+      { status: "extracting", revision: 0, extractingSince: lease },
     )
     expect(toolReply).toContain("No matching supplier")
     expect(store.propose).not.toHaveBeenCalled()
@@ -317,7 +320,7 @@ describe("real HTTP agent tool protocol with a controlled provider", () => {
     expect(store.extractionFailed).toHaveBeenCalledWith(
       agent,
       "invoice",
-      0,
+      lease,
       "Agent reached its tool-call limit without a valid proposal",
     )
   })

@@ -15,7 +15,8 @@
     "codegen": "graphql-codegen --config codegen.ts",
     "build": "vp build && vp pack",
     "postinstall": "node scripts/install-hooks.mjs && vp config --no-agent",
-    "test:atlas": "node --env-file=.env node_modules/vite-plus/bin/vp test --config atlas.config.ts"
+    "test:oracle": "node node_modules/vite-plus/bin/vp test --config oracle.config.ts",
+    "test:atlas": "node --env-file-if-exists=.env node_modules/vite-plus/bin/vp test --config atlas.config.ts"
   },
   "dependencies": {
     "@apollo/client": "^4.3.12",

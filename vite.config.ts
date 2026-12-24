@@ -18,10 +18,10 @@ export default defineConfig({
     ignorePatterns: ["**/generated/**", "dist/**", ".claude-dev/**"],
   },
   lint: {
-    categories: { correctness: "error", suspicious: "warn" },
+    categories: { correctness: "error", suspicious: "error" },
     ignorePatterns: ["node_modules", "dist", ".direnv", "**/generated/**", ".claude-dev/**"],
     options: { typeAware: true, typeCheck: true },
-    rules: { "no-underscore-dangle": ["warn", { allow: ["_id"] }] },
+    rules: { "no-underscore-dangle": ["error", { allow: ["_id"] }] },
   },
   test: {
     root: ".",
@@ -39,7 +39,7 @@ export default defineConfig({
   pack: [
     {
       name: "api",
-      entry: ["apps/api/src/index.ts"],
+      entry: ["apps/api/src/index.ts", "apps/api/src/seed.ts"],
       platform: "node",
       format: "esm",
       target: "node26",

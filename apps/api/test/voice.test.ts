@@ -18,6 +18,7 @@ const config: Config = {
   SESSION_SIGNING_KEY: "test-only-signing-key-not-a-real-secret",
   OPERATOR_ACCESS_KEY: "test-only-operator",
   APPROVER_ACCESS_KEY: "test-only-approver",
+  SECOND_APPROVER_ACCESS_KEY: "synthetic-second-approver-key",
   APP_ORIGIN: "https://app.example.test",
   API_PORT: 4100,
 }
@@ -85,7 +86,7 @@ function fixture() {
   let disabled = false
   const principal = vi.fn(async (actor: Actor) => {
     if (disabled) throw new PayProofError("FORBIDDEN", "This identity is disabled or unavailable")
-    return { ...actor, _id: actor.id, enabled: true, policyRevision: 1, fence: 0 }
+    return { ...actor, _id: actor.id, enabled: true, policyRevision: 1, fence: 0, sessionEpoch: 0 }
   })
   const get = vi.fn(async (actor: Actor, id: string) => {
     if (id !== invoice._id || actor.tenant !== invoice.tenant)
@@ -143,7 +144,9 @@ function request(actor: Actor | null, question = "Why is this held?", id = invoi
       "content-type": "application/json",
       origin: config.APP_ORIGIN,
       ...(actor
-        ? { cookie: `payproof_session=${signSession(actor, config.SESSION_SIGNING_KEY)}` }
+        ? {
+            cookie: `payproof_session=${signSession({ ...actor, epoch: 0 }, config.SESSION_SIGNING_KEY)}`,
+          }
         : {}),
     },
     body: JSON.stringify({ invoiceId: id, question }),
@@ -170,7 +173,7 @@ it("requires a signed session and rejects missing-origin or cross-origin request
         method: "POST",
         headers: {
           "content-type": "application/json",
-          cookie: `payproof_session=${signSession(operator, config.SESSION_SIGNING_KEY)}`,
+          cookie: `payproof_session=${signSession({ ...operator, epoch: 0 }, config.SESSION_SIGNING_KEY)}`,
         },
         body: signed.body,
       })
@@ -362,7 +365,7 @@ it("uses authenticated ElevenLabs multipart STT and MP3 TTS without giving eithe
     method: "POST",
     headers: {
       origin: config.APP_ORIGIN,
-      cookie: `payproof_session=${signSession(operator, config.SESSION_SIGNING_KEY)}`,
+      cookie: `payproof_session=${signSession({ ...operator, epoch: 0 }, config.SESSION_SIGNING_KEY)}`,
     },
     body: form,
   })
@@ -374,11 +377,23 @@ it("uses authenticated ElevenLabs multipart STT and MP3 TTS without giving eithe
   expect(invoice).toEqual(before)
 })
 
+it("refuses a session that ended before the voice question", async () => {
+  const { store } = fixture()
+  const principal = await store.principal(operator)
+  store.principal.mockResolvedValue({ ...principal, sessionEpoch: 1 })
+  const fetcher = vi.fn<typeof fetch>()
+  const response = await appFor(store, fetcher).request("/api/voice/query", request(operator))
+  expect(response.status).toBe(401)
+  expect(fetcher).not.toHaveBeenCalled()
+})
+
 it("reports missing configuration and rejects oversized recordings without a provider call", async () => {
   const { store } = fixture()
   const fetcher = vi.fn<typeof fetch>()
   const app = appFor(store, fetcher)
-  const cookie = { cookie: `payproof_session=${signSession(operator, config.SESSION_SIGNING_KEY)}` }
+  const cookie = {
+    cookie: `payproof_session=${signSession({ ...operator, epoch: 0 }, config.SESSION_SIGNING_KEY)}`,
+  }
   const status = await app.request("/api/voice/status", { headers: cookie })
   expect(await status.json()).toMatchObject({ transcription: false, speech: false })
   const response = await app.request("/api/voice/query", {
@@ -432,7 +447,7 @@ it("reports empty microphone transcription separately without calling the audit 
       method: "POST",
       headers: {
         origin: config.APP_ORIGIN,
-        cookie: `payproof_session=${signSession(operator, config.SESSION_SIGNING_KEY)}`,
+        cookie: `payproof_session=${signSession({ ...operator, epoch: 0 }, config.SESSION_SIGNING_KEY)}`,
       },
       body: form,
     })
@@ -510,7 +525,11 @@ it("records security denials when voice requests fail authentication or authoriz
   disable()
   const disabled = await app.request("/api/voice/query", request(operator))
   expect(disabled.status).toBe(403)
-  expect(onDeny).toHaveBeenCalledWith(operator, null, "This identity is disabled or unavailable")
+  expect(onDeny).toHaveBeenCalledWith(
+    expect.objectContaining(operator),
+    null,
+    "This identity is disabled or unavailable",
+  )
 })
 
 it("formats unextracted amounts cleanly and reports omitted timeline events above 40 entries", () => {

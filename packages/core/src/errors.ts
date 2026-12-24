@@ -9,6 +9,7 @@ type ErrorCode =
   | "AGENT_OUTPUT_INVALID"
   | "AGENT_UNAVAILABLE"
   | "PAYMENT_UNCERTAIN"
+  | "RATE_LIMITED"
   | "INTERNAL_SERVER_ERROR"
 
 /** Only construct with an explicitly user-safe message, never external error text. */

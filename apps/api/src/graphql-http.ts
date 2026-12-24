@@ -1,16 +1,27 @@
 import { ApolloServer } from "@apollo/server"
 import { unwrapResolverError } from "@apollo/server/errors"
 import { startServerAndCreateHonoHandler } from "@conao3/apollo-server-integration-hono"
-import { Hono } from "hono"
+import { getConnInfo } from "@hono/node-server/conninfo"
+import { Hono, type Context } from "hono"
 import { bodyLimit } from "hono/body-limit"
 import { deleteCookie, getCookie, setCookie } from "hono/cookie"
 import { PayProofError } from "../../../packages/core/src/errors.ts"
 import { readSession } from "./auth.ts"
 import type { Config } from "./config.ts"
-import { createResolvers, typeDefs, type GraphQLContext, type GraphQLStore } from "./graphql.ts"
+import { createResolvers, typeDefs, type GraphQLContext } from "./graphql.ts"
+import type { Store } from "./store.ts"
 import { preserveHonoHeaders } from "./http-handler.ts"
 
-export function createGraphQLRoutes(store: GraphQLStore, config: Config) {
+/** Address of the direct peer. Forwarded headers are caller-controlled, so they are not used. */
+function clientAddress(c: Context): string {
+  try {
+    return getConnInfo(c).remote.address ?? "unknown"
+  } catch {
+    return "unknown"
+  }
+}
+
+export function createGraphQLRoutes(store: Store, config: Config) {
   const app = new Hono()
   const url = new URL(config.APP_ORIGIN)
   const secure = url.protocol === "https:"
@@ -59,6 +70,7 @@ export function createGraphQLRoutes(store: GraphQLStore, config: Config) {
   })
   const handler = startServerAndCreateHonoHandler(server, {
     context: async ({ c }) => ({
+      client: clientAddress(c),
       actor: readSession(getCookie(c, "payproof_session"), config.SESSION_SIGNING_KEY),
       session: (value) => {
         if (value)

@@ -8,7 +8,14 @@ fragment InvoiceView on Invoice {
   error
   paymentHash
   accountChanged
+  resyncRequired
+  extractionRetryAt
   operationId
+  auditChain {
+    status
+    sealedEvents
+    brokenEventId
+  }
   proposal {
     vendorId
     invoiceNumber
@@ -65,18 +72,24 @@ query Viewer {
     organization
   }
 }
-query Workspace {
-  invoices {
-    ...InvoiceView
+query Workspace($after: String) {
+  invoices(after: $after) {
+    items {
+      id
+      revision
+      status
+      vendorName
+      invoiceNumber
+      amountCents
+    }
+    nextCursor
+    totalCount
+    awaitingReviewCount
   }
-  vendors {
-    id
-    name
-    account
-    contactRef
-    contactName
-    contactPhone
-    revision
+}
+query Invoice($id: ID!) {
+  invoice(id: $id) {
+    ...InvoiceView
   }
 }
 mutation Login($accessKey: String!) {
@@ -125,6 +138,11 @@ mutation Approve($invoiceId: ID!, $expectedRevision: Int!, $payloadHash: String!
 }
 mutation Dispatch($invoiceId: ID!, $expectedRevision: Int!) {
   dispatchPayment(invoiceId: $invoiceId, expectedRevision: $expectedRevision) {
+    ...InvoiceView
+  }
+}
+mutation CloseDispatch($invoiceId: ID!, $expectedRevision: Int!) {
+  closeFailedDispatch(invoiceId: $invoiceId, expectedRevision: $expectedRevision) {
     ...InvoiceView
   }
 }

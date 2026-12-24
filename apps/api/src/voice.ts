@@ -1,7 +1,7 @@
 import * as z from "zod"
 import { PayProofError } from "../../../packages/core/src/errors.ts"
 import type { Actor, Invoice } from "../../../packages/core/src/model.ts"
-import { accountChanged, paymentHash } from "../../../packages/core/src/model.ts"
+import { accountChanged, paymentHash, recordedProposal } from "../../../packages/core/src/model.ts"
 import type { VoiceAnswer, VoiceEvidence } from "../../../packages/core/src/voice.ts"
 import type { Config } from "./config.ts"
 import type { Store } from "./store.ts"
@@ -23,9 +23,10 @@ export async function authorizedInvoice(store: VoiceStore, actor: Actor, id: str
 
 export function invoiceEvidence(invoice: Invoice): VoiceEvidence[] {
   const hash = invoice.proposal && invoice.vendor ? paymentHash(invoice) : null
-  const amount = invoice.proposal
+  const proposal = recordedProposal(invoice)
+  const amount = proposal
     ? `${new Intl.NumberFormat("en-CA", { style: "currency", currency: "CAD" }).format(
-        invoice.proposal.amountCents / 100,
+        proposal.amountCents / 100,
       )} CAD`
     : "Amount not extracted"
   const omittedEvents = Math.max(0, invoice.events.length - 40)
@@ -37,7 +38,7 @@ export function invoiceEvidence(invoice: Invoice): VoiceEvidence[] {
     {
       id: "status",
       label: "Current invoice state",
-      detail: `${invoice.proposal?.invoiceNumber ?? "Invoice awaiting extraction"}: ${invoice.status.replaceAll("_", " ")}. ${amount}. Saved account ending ${invoice.vendor?.account.slice(-4) ?? "unknown"}; requested ending ${invoice.proposal?.beneficiaryAccount.slice(-4) ?? "unknown"}. ${accountChanged(invoice) ? "Destination changed." : "No destination change detected in extracted details."} Approval ${hash && invoice.approval?.payloadHash === hash ? "matches this revision" : "is absent or does not match this revision"}. Independent verification ${hash && invoice.verification?.payloadHash === hash ? "matches this revision" : "is absent or does not match this revision"}. Policy revision ${invoice.policyRevision}.${omissionNote}`,
+      detail: `${proposal?.invoiceNumber ?? "Invoice awaiting extraction"}: ${invoice.status.replaceAll("_", " ")}. ${amount}. Saved account ending ${invoice.vendor?.account.slice(-4) ?? "unknown"}; requested ending ${proposal?.beneficiaryAccount.slice(-4) ?? "unknown"}. ${accountChanged(invoice) ? "Destination changed." : "No destination change detected in extracted details."} Approval ${hash && invoice.approval?.payloadHash === hash ? "matches this revision" : "is absent or does not match this revision"}. Independent verification ${hash && invoice.verification?.payloadHash === hash ? "matches this revision" : "is absent or does not match this revision"}. Policy revision ${invoice.policyRevision}.${omissionNote}`,
       revision: invoice.revision,
       at: invoice.updatedAt,
     },

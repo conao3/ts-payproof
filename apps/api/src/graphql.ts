@@ -7,19 +7,27 @@ import {
   accountChanged,
   accountSchema,
   amountCentsSchema,
+  extractionRetryAt,
   paymentHash,
+  recordedProposal,
   tenantOrganizationName,
 } from "../../../packages/core/src/model.ts"
+import { verifyAuditChain } from "../../../packages/core/src/audit.ts"
 import { PayProofError } from "../../../packages/core/src/errors.ts"
 import type { Resolvers } from "./generated/resolvers.ts"
-import { equalSecret, signSession } from "./auth.ts"
+import { authenticate, equalSecret, signSession, type Session } from "./auth.ts"
 import type { Config } from "./config.ts"
-import type { Store } from "./store.ts"
-import { demoTenant } from "./store.ts"
+import { demoPrincipals, demoTenant } from "./database.ts"
+import { createLoginLimiter } from "./login-limiter.ts"
+import type { InvoiceCursor, Store } from "./store.ts"
 import { runAgent } from "./agent.ts"
-import { dispatchPayment } from "./payment-client.ts"
+import { closeFailedDispatch, dispatchPayment } from "./payment-client.ts"
 
-export type GraphQLContext = { actor: Actor | null; session: (value: string | null) => void }
+export type GraphQLContext = {
+  actor: Session | null
+  client: string
+  session: (value: string | null) => void
+}
 export function resolveProjectRoot(metaUrl: string = import.meta.url): string {
   let dir = dirname(fileURLToPath(metaUrl))
   for (let depth = 0; depth < 6; depth++) {
@@ -55,21 +63,33 @@ const invoiceId = (value: string, field: string) =>
   input(idSchema, value, field, "Select an invoice with a valid ID")
 const revision = (value: number) =>
   input(revisionSchema, value, "expectedRevision", "Use the current invoice revision")
+const cursorSchema = z.tuple([z.iso.datetime(), z.uuid()])
+const encodeCursor = ({ createdAt, id }: InvoiceCursor) =>
+  Buffer.from(JSON.stringify([createdAt, id])).toString("base64url")
+function decodeCursor(value: string): InvoiceCursor {
+  let decoded: unknown = null
+  try {
+    decoded = JSON.parse(Buffer.from(value, "base64url").toString())
+  } catch {
+    // The schema below rejects the undecodable cursor with a field diagnostic.
+  }
+  const [createdAt, id] = input(cursorSchema, decoded, "after", "Use a cursor from an earlier page")
+  return { createdAt, id }
+}
 const viewer = (actor: Actor) => ({
   id: actor.id,
   role: actor.role,
   organization: tenantOrganizationName(actor.tenant),
 })
-export type GraphQLStore = Omit<Store, "db" | "accountChanged">
-export function createResolvers(store: GraphQLStore, config: Config): Resolvers {
+export function createResolvers(store: Store, config: Config): Resolvers {
+  const limiter = createLoginLimiter()
   async function identity(context: GraphQLContext): Promise<Actor> {
     if (!context.actor) {
       await store.deny(unauthenticatedActor, null, "Sign in to continue")
       throw new PayProofError("UNAUTHENTICATED", "Sign in to continue")
     }
     try {
-      const p = await store.principal(context.actor)
-      return { id: p.id, tenant: p.tenant, role: p.role }
+      return await authenticate(store, context.actor)
     } catch (error) {
       if (error instanceof PayProofError && DENIAL_CODES.has(error.code))
         await store.deny(context.actor, null, error.message)
@@ -95,6 +115,11 @@ export function createResolvers(store: GraphQLStore, config: Config): Resolvers 
   return {
     Invoice: {
       id: (i) => i._id,
+      proposal: (i) => recordedProposal(i),
+      extractionRetryAt: (i) => extractionRetryAt(i),
+      resyncRequired: (i, _, context) =>
+        context.actor ? store.resyncRequired(context.actor, i) : false,
+      auditChain: (i) => verifyAuditChain(i),
       paymentHash: (i) => (i.proposal && i.vendor ? paymentHash(i) : null),
       accountChanged: (i) => accountChanged(i),
     },
@@ -111,7 +136,21 @@ export function createResolvers(store: GraphQLStore, config: Config): Resolvers 
     Payment: { id: (p) => p._id },
     Query: {
       viewer: async (_, __, context) => (context.actor ? viewer(await identity(context)) : null),
-      invoices: async (_, __, context) => store.list(await identity(context)),
+      invoices: async (_, args, context) => {
+        const actor = await identity(context)
+        const first = input(
+          z.number().int().min(1).max(100),
+          args.first,
+          "first",
+          "Request 1 to 100 invoices per page",
+        )
+        const { next, ...page } = await store.list(
+          actor,
+          first,
+          args.after ? decodeCursor(args.after) : null,
+        )
+        return { ...page, nextCursor: next && encodeCursor(next) }
+      },
       invoice: async (_, args, context) => {
         const actor = await identity(context)
         const targetId = invoiceId(args.id, "id")
@@ -127,34 +166,44 @@ export function createResolvers(store: GraphQLStore, config: Config): Resolvers 
     },
     Mutation: {
       login: async (_, args, context) => {
-        const keyResult = z.string().min(16).max(300).safeParse(args.accessKey)
-        if (!keyResult.success) {
-          await store.deny(unauthenticatedActor, null, "Invalid access key login attempt")
+        if (limiter.blocked(context.client))
+          throw new PayProofError("RATE_LIMITED", "Too many failed sign-ins. Try again later")
+        const identities = [
+          [config.OPERATOR_ACCESS_KEY, demoPrincipals.operator],
+          [config.APPROVER_ACCESS_KEY, demoPrincipals.approver],
+          [config.SECOND_APPROVER_ACCESS_KEY, demoPrincipals.secondApprover],
+        ] as const
+        const match =
+          args.accessKey.length <= 300
+            ? identities.find(([key]) => equalSecret(args.accessKey, key))
+            : undefined
+        if (!match) {
+          const limited = limiter.fail(context.client)
+          await store.deny(
+            unauthenticatedActor,
+            null,
+            limited
+              ? "Invalid access key login attempt. Further attempts from this client are paused"
+              : "Invalid access key login attempt",
+          )
           throw new PayProofError("UNAUTHENTICATED", "That access key is not valid")
         }
-        const key = keyResult.data
-        const role = equalSecret(key, config.OPERATOR_ACCESS_KEY)
-          ? "operator"
-          : equalSecret(key, config.APPROVER_ACCESS_KEY)
-            ? "approver"
-            : null
-        if (!role) {
-          await store.deny(unauthenticatedActor, null, "Invalid access key login attempt")
-          throw new PayProofError("UNAUTHENTICATED", "That access key is not valid")
-        }
-        const actor: Actor = { id: `${demoTenant}-${role}`, tenant: demoTenant, role }
+        const { id, role } = match[1]
+        const actor: Actor = { id, tenant: demoTenant, role }
+        let epoch: number
         try {
-          await store.principal(actor)
+          epoch = (await store.principal(actor)).sessionEpoch ?? 0
         } catch (error) {
           if (error instanceof PayProofError && DENIAL_CODES.has(error.code))
             await store.deny(actor, null, error.message)
           throw error
         }
-        context.session(signSession(actor, config.SESSION_SIGNING_KEY))
+        context.session(signSession({ ...actor, epoch }, config.SESSION_SIGNING_KEY))
         return viewer(actor)
       },
-      logout: (_, __, context) => {
+      logout: async (_, __, context) => {
         context.session(null)
+        if (context.actor) await store.revokeSessions(context.actor, context.actor.epoch)
         return true
       },
       submitInvoiceEmail: async (_, args, context) => {
@@ -231,6 +280,16 @@ export function createResolvers(store: GraphQLStore, config: Config): Resolvers 
       dispatchPayment: (_, args, context) =>
         action(context, args.invoiceId, (actor) =>
           dispatchPayment(store, config, actor, args.invoiceId, revision(args.expectedRevision)),
+        ),
+      closeFailedDispatch: (_, args, context) =>
+        action(context, args.invoiceId, (actor) =>
+          closeFailedDispatch(
+            store,
+            config,
+            actor,
+            args.invoiceId,
+            revision(args.expectedRevision),
+          ),
         ),
       cancelPayment: (_, args, context) =>
         action(context, args.invoiceId, (actor) =>

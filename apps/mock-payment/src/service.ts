@@ -13,6 +13,15 @@ export const paymentInputSchema = z.object({
   currency: z.literal("CAD"),
   beneficiaryAccount: accountSchema,
 })
+const voidInputSchema = paymentInputSchema.pick({
+  tenant: true,
+  operationId: true,
+  invoiceId: true,
+})
+/** Occupies an operation's unique ID so that no payment can be recorded under it. */
+type VoidedOperation = z.infer<typeof voidInputSchema> & { _id: string; voidedAt: string }
+type LedgerEntry = Payment | VoidedOperation
+const isVoided = (entry: LedgerEntry): entry is VoidedOperation => "voidedAt" in entry
 export type PaymentInput = z.infer<typeof paymentInputSchema>
 export function samePayment(existing: Payment, input: PaymentInput): boolean {
   return (
@@ -34,16 +43,19 @@ export async function initializePaymentDatabase(db: Db): Promise<void> {
     validator: {
       $jsonSchema: {
         bsonType: "object",
-        required: [
-          "tenant",
-          "operationId",
-          "invoiceId",
-          "payloadHash",
-          "amountCents",
-          "currency",
-          "beneficiaryAccount",
-          "receipt",
-          "recordedAt",
+        required: ["tenant", "operationId", "invoiceId"],
+        oneOf: [
+          {
+            required: [
+              "payloadHash",
+              "amountCents",
+              "currency",
+              "beneficiaryAccount",
+              "receipt",
+              "recordedAt",
+            ],
+          },
+          { required: ["voidedAt"] },
         ],
         properties: {
           tenant: { bsonType: "string" },
@@ -55,6 +67,7 @@ export async function initializePaymentDatabase(db: Db): Promise<void> {
           beneficiaryAccount: { bsonType: "string" },
           receipt: { bsonType: "string" },
           recordedAt: { bsonType: "string" },
+          voidedAt: { bsonType: "string" },
         },
       },
     },
@@ -64,49 +77,64 @@ export async function initializePaymentDatabase(db: Db): Promise<void> {
   await db.collection("mock_payments").createIndex({ invoiceId: 1 })
 }
 
+const entryId = (tenant: string, operationId: string) => `${tenant}:${operationId}`
+
 export function createPaymentService(db: Db) {
-  const payments = db.collection<Payment>("mock_payments")
+  const entries = db.collection<LedgerEntry>("mock_payments")
+  /** Insert an entry, or return the one that already holds the operation ID. */
+  async function claim(entry: LedgerEntry): Promise<LedgerEntry> {
+    const lookup = () => entries.findOne({ _id: entry._id, tenant: entry.tenant })
+    const previous = await lookup()
+    if (previous) return previous
+    try {
+      await entries.insertOne(entry)
+      return entry
+    } catch (error) {
+      if (error instanceof MongoServerError && error.code === 11000) {
+        const concurrent = await lookup()
+        if (concurrent) return concurrent
+      }
+      throw error
+    }
+  }
   async function find(tenant: string, operationId: string): Promise<Payment | null> {
-    return payments.findOne({ _id: `${tenant}:${operationId}`, tenant })
+    const entry = await entries.findOne({ _id: entryId(tenant, operationId), tenant })
+    return entry && !isVoided(entry) ? entry : null
   }
   async function record(raw: unknown): Promise<Payment> {
     const parsed = paymentInputSchema.safeParse(raw)
     if (!parsed.success) throw new PayProofError("BAD_USER_INPUT", "Invalid payment instruction")
     const input = parsed.data
-    const previous = await find(input.tenant, input.operationId)
-    if (previous) {
-      if (!samePayment(previous, input))
-        throw new PayProofError(
-          "CONFLICT",
-          "Operation ID is already bound to different payment details",
-        )
-      return previous
-    }
-    const payment: Payment = {
+    const held = await claim({
       ...input,
-      _id: `${input.tenant}:${input.operationId}`,
+      _id: entryId(input.tenant, input.operationId),
       receipt: "SIM-" + randomUUID(),
       recordedAt: new Date().toISOString(),
-    }
-    try {
-      await payments.insertOne(payment)
-      return payment
-    } catch (error) {
-      if (error instanceof MongoServerError && error.code === 11000) {
-        const concurrent = await find(input.tenant, input.operationId)
-        if (concurrent) {
-          if (!samePayment(concurrent, input))
-            throw new PayProofError(
-              "CONFLICT",
-              "Operation ID is already bound to different payment details",
-              undefined,
-              { cause: error },
-            )
-          return concurrent
-        }
-      }
-      throw error
-    }
+    })
+    if (isVoided(held))
+      throw new PayProofError("CONFLICT", "Operation ID is voided and cannot record a payment")
+    if (!samePayment(held, input))
+      throw new PayProofError(
+        "CONFLICT",
+        "Operation ID is already bound to different payment details",
+      )
+    return held
   }
-  return { find, record }
+  /** Permanently block an operation that has no payment, or return the payment it recorded. */
+  async function voidOperation(
+    raw: unknown,
+  ): Promise<{ voided: true; payment: null } | { voided: false; payment: Payment }> {
+    const parsed = voidInputSchema.safeParse(raw)
+    if (!parsed.success) throw new PayProofError("BAD_USER_INPUT", "Invalid void instruction")
+    const input = parsed.data
+    const held = await claim({
+      ...input,
+      _id: entryId(input.tenant, input.operationId),
+      voidedAt: new Date().toISOString(),
+    })
+    if (held.invoiceId !== input.invoiceId)
+      throw new PayProofError("CONFLICT", "Operation ID belongs to a different invoice")
+    return isVoided(held) ? { voided: true, payment: null } : { voided: false, payment: held }
+  }
+  return { find, record, voidOperation }
 }

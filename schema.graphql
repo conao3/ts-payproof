@@ -33,6 +33,18 @@ type AuditEvent {
   kind: String!
   reason: String!
   revision: Int!
+  prevHash: String
+  hash: String
+}
+enum AuditChainStatus {
+  valid
+  broken
+  unsealed
+}
+type AuditChain {
+  status: AuditChainStatus!
+  sealedEvents: Int!
+  brokenEventId: ID
 }
 type Verification {
   actorId: ID!
@@ -70,13 +82,32 @@ type Invoice {
   operationId: ID
   payment: Payment
   events: [AuditEvent!]!
+  auditChain: AuditChain!
   error: String
   paymentHash: String
   accountChanged: Boolean!
+  resyncRequired: Boolean!
+  extractionRetryAt: String
+}
+type InvoiceSummary {
+  id: ID!
+  createdAt: String!
+  updatedAt: String!
+  revision: Int!
+  status: String!
+  vendorName: String
+  invoiceNumber: String
+  amountCents: Int
+}
+type InvoicePage {
+  items: [InvoiceSummary!]!
+  nextCursor: String
+  totalCount: Int!
+  awaitingReviewCount: Int!
 }
 type Query {
   viewer: Viewer
-  invoices: [Invoice!]!
+  invoices(first: Int! = 25, after: String): InvoicePage!
   invoice(id: ID!): Invoice!
   vendors: [Vendor!]!
 }
@@ -93,6 +124,7 @@ type Mutation {
   ): Invoice!
   approvePayment(invoiceId: ID!, expectedRevision: Int!, payloadHash: String!): Invoice!
   dispatchPayment(invoiceId: ID!, expectedRevision: Int!): Invoice!
+  closeFailedDispatch(invoiceId: ID!, expectedRevision: Int!): Invoice!
   cancelPayment(invoiceId: ID!, expectedRevision: Int!): Invoice!
   revisePayment(
     invoiceId: ID!

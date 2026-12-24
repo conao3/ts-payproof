@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto"
 import { afterEach, describe, expect, it, vi } from "vite-plus/test"
-import { equalSecret, readSession, signSession } from "../src/auth.ts"
+import { authenticate, equalSecret, readSession, signSession } from "../src/auth.ts"
 
 const secret = "unit-test-only-secret-do-not-use-in-production"
 
@@ -22,6 +22,7 @@ describe("signed session tokens and constant-time secret comparison", () => {
       id: "maple-ridge-operator",
       tenant: "maple-ridge",
       role: "operator" as const,
+      epoch: 0,
     }
     const token = signSession(operator, secret)
     expect(readSession(token, secret)).toEqual(operator)
@@ -45,6 +46,7 @@ describe("signed session tokens and constant-time secret comparison", () => {
       id: "maple-ridge-approver",
       tenant: "maple-ridge",
       role: "approver" as const,
+      epoch: 0,
     }
     const token = signSession(approver, secret)
     expect(readSession(token, secret)).toEqual(approver)
@@ -54,10 +56,35 @@ describe("signed session tokens and constant-time secret comparison", () => {
 
   it("rejects a signed token claiming the agent role", () => {
     const forgedAgent = signSession(
-      { id: "maple-ridge-agent", tenant: "maple-ridge", role: "agent" },
+      { id: "maple-ridge-agent", tenant: "maple-ridge", role: "agent", epoch: 0 },
       secret,
     )
     expect(readSession(forgedAgent, secret)).toBeNull()
+  })
+
+  it("ends a signed session once the identity's session epoch advances", async () => {
+    const session = { id: "o", tenant: "t", role: "operator" as const, epoch: 0 }
+    const principal = {
+      id: "o",
+      _id: "o",
+      tenant: "t",
+      role: "operator" as const,
+      enabled: true,
+      policyRevision: 1,
+      fence: 0,
+    }
+    const store = (sessionEpoch?: number) => ({
+      principal: async () => ({ ...principal, sessionEpoch }),
+    })
+    await expect(authenticate(store(), session)).resolves.toEqual({
+      id: "o",
+      tenant: "t",
+      role: "operator",
+    })
+    await expect(authenticate(store(1), session)).rejects.toMatchObject({ code: "UNAUTHENTICATED" })
+    await expect(authenticate(store(1), { ...session, epoch: 1 })).resolves.toMatchObject({
+      id: "o",
+    })
   })
 
   it("rejects malformed delimiters and non-JSON payloads even with a matching signature", () => {
@@ -65,6 +92,7 @@ describe("signed session tokens and constant-time secret comparison", () => {
       id: "maple-ridge-operator",
       tenant: "maple-ridge",
       role: "operator" as const,
+      epoch: 0,
     }
     const token = signSession(operator, secret)
     expect(readSession("", secret)).toBeNull()

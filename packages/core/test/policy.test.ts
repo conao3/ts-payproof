@@ -15,6 +15,7 @@ import {
   type Invoice,
 } from "../src/model.ts"
 const approver: Actor = { id: "approver-1", tenant: "maple-ridge", role: "approver" }
+const verifier: Actor = { id: "approver-2", tenant: "maple-ridge", role: "approver" }
 const agent: Actor = { id: "agent-1", tenant: "maple-ridge", role: "agent" }
 function invoice(): Invoice {
   return {
@@ -59,7 +60,7 @@ function verified(): Invoice {
   const i = invoice()
   i.status = "awaiting_approval"
   i.verification = {
-    actorId: approver.id,
+    actorId: verifier.id,
     at: i.createdAt,
     contactRef: "saved-contact",
     evidence: "Confirmed with the saved supplier phone number",
@@ -113,6 +114,13 @@ describe("payment authority is bound to the actual instruction", () => {
     expect(() => assertDispatchable(i, agent)).toThrow("not approved")
     i.status = "cancelled"
     expect(() => assertDispatchable(i, agent)).toThrow("not approved")
+  })
+  it("requires a different person to approve an account change than the one who verified it", () => {
+    const i = verified()
+    expect(() => assertCanApprove(i, verifier, paymentHash(i))).toThrow("two people")
+    const selfApproved = approved()
+    selfApproved.approval!.actorId = verifier.id
+    expect(() => assertDispatchable(selfApproved, agent)).toThrow("two people")
   })
   it("allows the verified and approved exact instruction", () => {
     const i = approved()

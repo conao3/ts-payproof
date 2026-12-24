@@ -18,3 +18,22 @@ jobs:
       - run: nix fmt -- --fail-on-change
       - run: nix develop --command sh -c 'pnpm install --frozen-lockfile && vp run check'
       - run: nix flake check
+      - run: nix develop .#proofs --command pnpm test:oracle
+  atlas:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: atlas-test
+    env:
+      MONGODB_URI: ${{ secrets.ATLAS_TEST_MONGODB_URI }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: cachix/install-nix-action@v32.1.1
+      - name: Test against Atlas
+        run: |
+          if [ -z "$MONGODB_URI" ]; then
+            echo "::warning::Set the ATLAS_TEST_MONGODB_URI secret to run the Atlas suite"
+            exit 0
+          fi
+          nix develop --command sh -c 'pnpm install --frozen-lockfile && pnpm test:atlas'

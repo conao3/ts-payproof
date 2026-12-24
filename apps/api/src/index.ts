@@ -6,10 +6,11 @@ import { serve } from "@hono/node-server"
 import { serveStatic } from "@hono/node-server/serve-static"
 import { Hono } from "hono"
 import { readConfig, type Config } from "./config.ts"
-import { createStore, initializeDatabase, seedDatabase } from "./store.ts"
+import { verifyDatabase } from "./database.ts"
+import { createStore, type Store } from "./store.ts"
 import { createGraphQLRoutes } from "./graphql-http.ts"
 import { createVoiceRoutes } from "./voice-http.ts"
-import { resolveProjectRoot, type GraphQLStore } from "./graphql.ts"
+import { resolveProjectRoot } from "./graphql.ts"
 
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
@@ -24,7 +25,7 @@ const CONTENT_SECURITY_POLICY = [
   "frame-ancestors 'none'",
 ].join("; ")
 
-export function createApiApp(store: GraphQLStore, db: Pick<Db, "command">, config: Config) {
+export function createApiApp(store: Store, db: Pick<Db, "command">, config: Config) {
   const app = new Hono()
   app.use("*", async (c, next) => {
     c.header("Content-Security-Policy", CONTENT_SECURITY_POLICY)
@@ -68,8 +69,7 @@ if (isMain) {
     await client.connect()
     const db = client.db(config.MONGODB_DB)
     await db.command({ ping: 1 })
-    await initializeDatabase(db)
-    await seedDatabase(db)
+    await verifyDatabase(db)
     const store = createStore(client, db)
     const { app, server: apollo } = createApiApp(store, db, config)
     const httpServer = serve({ fetch: app.fetch, port: config.API_PORT, hostname: "127.0.0.1" })

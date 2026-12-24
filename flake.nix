@@ -30,9 +30,35 @@
                 (pkgs.lib.fileset.maybeMissing ./docs)
                 (pkgs.lib.fileset.maybeMissing ./images)
                 (pkgs.lib.fileset.maybeMissing ./.claude-dev)
+                (pkgs.lib.fileset.maybeMissing ./proofs)
                 (pkgs.lib.fileset.maybeMissing ./.github)
               ]
             );
+          };
+          oracle = pkgs.stdenv.mkDerivation {
+            pname = "payproof-oracle";
+            version = "0.1.0";
+            src = pkgs.lib.fileset.toSource {
+              root = ./proofs;
+              fileset = pkgs.lib.fileset.difference ./proofs (
+                pkgs.lib.fileset.unions [
+                  (pkgs.lib.fileset.maybeMissing ./proofs/.lake)
+                  ./proofs/vectors.txt
+                ]
+              );
+            };
+            nativeBuildInputs = [ pkgs.lean4 ];
+            buildPhase = ''
+              runHook preBuild
+              lake build --wfail
+              runHook postBuild
+            '';
+            installPhase = ''
+              runHook preInstall
+              install -Dm755 .lake/build/bin/oracle $out/bin/payproof-oracle
+              runHook postInstall
+            '';
+            meta.mainProgram = "payproof-oracle";
           };
           vp = pkgs.writeShellScriptBin "vp" ''
             root="$PWD"
@@ -61,6 +87,20 @@
               pkgs.git
             ];
           };
+          devShells.proofs = pkgs.mkShell {
+            packages = [
+              node
+              pnpm
+              vp
+              oracle
+              pkgs.lean4
+            ];
+          };
+          checks.proofs = pkgs.runCommand "payproof-proofs" { } ''
+            ${pkgs.lib.getExe oracle} vectors | diff -u ${./proofs/vectors.txt} -
+            touch $out
+          '';
+          packages.oracle = oracle;
           packages.default = pkgs.stdenv.mkDerivation {
             pname = "payproof";
             version = "0.1.0";
@@ -89,13 +129,15 @@
             installPhase = ''
               runHook preInstall
               CI=1 pnpm prune --prod --ignore-scripts
-              rm -rf node_modules/@payproof
+              rm -rf node_modules/@payproof node_modules/.pnpm/node_modules/@payproof
               mkdir -p $out/lib/payproof/scripts $out/bin
               cp -r dist node_modules schema.graphql package.json $out/lib/payproof/
               cp scripts/start.ts $out/lib/payproof/scripts/
               makeWrapper ${node}/bin/node $out/bin/payproof \
                 --set-default NODE_ENV production \
                 --add-flags "$out/lib/payproof/scripts/start.ts"
+              makeWrapper ${node}/bin/node $out/bin/payproof-seed \
+                --add-flags "$out/lib/payproof/dist/api/seed.mjs"
               runHook postInstall
             '';
             meta.mainProgram = "payproof";

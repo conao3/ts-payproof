@@ -5,10 +5,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test"
 import { Hono } from "hono"
 import type { Db, MongoClient } from "mongodb"
 import type { Config } from "../src/config.ts"
-import { resolveProjectRoot, typeDefs, type GraphQLStore } from "../src/graphql.ts"
+import { resolveProjectRoot, typeDefs } from "../src/graphql.ts"
 import { createGraphQLRoutes } from "../src/graphql-http.ts"
+import { LOGIN_WINDOW_MS, MAX_LOGIN_FAILURES } from "../src/login-limiter.ts"
 import { createApiApp } from "../src/index.ts"
-import { createStore } from "../src/store.ts"
+import { createStore, type Store } from "../src/store.ts"
 import { PayProofError } from "../../../packages/core/src/errors.ts"
 import { digest, type Actor, type Invoice, type Vendor } from "../../../packages/core/src/model.ts"
 
@@ -23,6 +24,7 @@ const config: Config = {
   SESSION_SIGNING_KEY: "synthetic-signing-key-not-a-real-secret",
   OPERATOR_ACCESS_KEY: "synthetic-operator-access-key",
   APPROVER_ACCESS_KEY: "synthetic-approver-access-key",
+  SECOND_APPROVER_ACCESS_KEY: "synthetic-second-approver-key",
   APP_ORIGIN: "https://app.example.test",
   API_PORT: 4100,
 }
@@ -69,20 +71,44 @@ function received(sourceEmail = email): Invoice {
     error: null,
   }
 }
+const summary = {
+  id,
+  createdAt: "2026-11-14T15:00:00.000Z",
+  updatedAt: "2026-11-14T15:00:00.000Z",
+  revision: 0,
+  status: "received" as const,
+  vendorName: null,
+  invoiceNumber: null,
+  amountCents: null,
+}
 function fakeStore() {
+  const epochs = new Map<string, number>()
   return {
-    principal: vi.fn(async (actor: Actor) => ({
-      ...actor,
-      _id: actor.id,
+    revokeSessions: vi.fn(async (actor: Actor, epoch: number) => {
+      if ((epochs.get(actor.id) ?? 0) === epoch) epochs.set(actor.id, epoch + 1)
+    }),
+    resyncRequired: vi.fn(async () => false),
+    closeDispatch: vi.fn(),
+    principal: vi.fn(async ({ id: actorId, tenant, role }: Actor) => ({
+      id: actorId,
+      tenant,
+      role,
+      sessionEpoch: epochs.get(actorId) ?? 0,
+      _id: actorId,
       enabled: true,
       policyRevision: 1,
       fence: 0,
     })),
-    get: vi.fn<GraphQLStore["get"]>(async () => received()),
-    deny: vi.fn<GraphQLStore["deny"]>(),
-    submit: vi.fn<GraphQLStore["submit"]>(async (_actor, sourceEmail) => received(sourceEmail)),
-    list: vi.fn<GraphQLStore["list"]>(async () => [received()]),
-    vendorList: vi.fn<GraphQLStore["vendorList"]>(async () => [sampleVendor]),
+    get: vi.fn<Store["get"]>(async () => received()),
+    deny: vi.fn<Store["deny"]>(),
+    submit: vi.fn<Store["submit"]>(async (_actor, sourceEmail) => received(sourceEmail)),
+    list: vi.fn<Store["list"]>(async () => ({
+      items: [summary],
+      next: { createdAt: summary.createdAt, id },
+      totalCount: 2,
+      awaitingReviewCount: 1,
+    })),
+    vendorList: vi.fn<Store["vendorList"]>(async () => [sampleVendor]),
     startExtraction: vi.fn(),
     lookupVendor: vi.fn(),
     audit: vi.fn(),
@@ -90,7 +116,7 @@ function fakeStore() {
     extractionFailed: vi.fn(),
     verify: vi.fn(),
     approve: vi.fn(),
-    revise: vi.fn<GraphQLStore["revise"]>(async () => ({ ...received(), revision: 1 })),
+    revise: vi.fn<Store["revise"]>(async () => ({ ...received(), revision: 1 })),
     cancel: vi.fn(),
     claimDispatch: vi.fn(),
     finishDispatch: vi.fn(),
@@ -99,7 +125,7 @@ function fakeStore() {
       tenant: actor.tenant,
       role: "agent" as const,
     })),
-  } satisfies GraphQLStore
+  } satisfies Store
 }
 let routes: ReturnType<typeof createGraphQLRoutes>
 let app: Hono
@@ -171,7 +197,7 @@ it("serves viewer, invoices, vendors, and clears the session cookie on logout", 
   const anonymousViewer = await graph("query { viewer { id role } }", {})
   expect(await anonymousViewer.json()).toEqual({ data: { viewer: null } })
 
-  const unauthList = await graph("query { invoices { id } }", {})
+  const unauthList = await graph("query { invoices { totalCount } }", {})
   expect(await unauthList.json()).toMatchObject({
     errors: [{ extensions: { code: "UNAUTHENTICATED" } }],
   })
@@ -193,13 +219,19 @@ it("serves viewer, invoices, vendors, and clears the session cookie on logout", 
   })
 
   const workspace = await graph(
-    "query { invoices { id status } vendors { id name account } }",
+    "query { invoices { items { id status } nextCursor totalCount awaitingReviewCount } vendors { id name account } }",
     {},
     cookie,
   )
-  expect(await workspace.json()).toEqual({
+  const workspaceBody = await workspace.json()
+  expect(workspaceBody).toEqual({
     data: {
-      invoices: [{ id, status: "received" }],
+      invoices: {
+        items: [{ id, status: "received" }],
+        nextCursor: expect.any(String),
+        totalCount: 2,
+        awaitingReviewCount: 1,
+      },
       vendors: [
         {
           id: sampleVendor._id,
@@ -210,10 +242,29 @@ it("serves viewer, invoices, vendors, and clears the session cookie on logout", 
     },
   })
 
+  expect(store.list).toHaveBeenLastCalledWith(expect.anything(), 25, null)
+  const pageQuery =
+    "query Page($after: String) { invoices(first: 5, after: $after) { totalCount } }"
+  await graph(pageQuery, { after: workspaceBody.data.invoices.nextCursor }, cookie)
+  expect(store.list).toHaveBeenLastCalledWith(expect.anything(), 5, {
+    createdAt: summary.createdAt,
+    id,
+  })
+  const badCursor = await graph(pageQuery, { after: "not-a-cursor" }, cookie)
+  expect(await badCursor.json()).toMatchObject({
+    errors: [{ extensions: { code: "BAD_USER_INPUT", field: "after" } }],
+  })
+
   const loggedOut = await graph("mutation { logout }", {}, cookie)
   expect(await loggedOut.json()).toEqual({ data: { logout: true } })
   const clearedHeader = loggedOut.headers.get("set-cookie") ?? ""
   expect(clearedHeader).toContain("payproof_session=;")
+  const replayed = await graph("query { vendors { id } }", {}, cookie)
+  expect(await replayed.json()).toMatchObject({
+    errors: [{ extensions: { code: "UNAUTHENTICATED" } }],
+  })
+  const signedInAgain = await graph("query { vendors { id } }", {}, await signIn())
+  expect(await signedInAgain.json()).toHaveProperty("data.vendors")
 })
 
 it("enforces operator and approver role boundaries across GraphQL mutations", async () => {
@@ -596,28 +647,50 @@ it("resolves actorRole fallback for legacy AuditEvent records missing actorRole"
       revision: 3,
     },
   ]
-  store.list.mockResolvedValueOnce([{ ...received(), events: legacyEvents }])
+  store.get.mockResolvedValueOnce({ ...received(), events: legacyEvents })
 
   const cookie = await signIn(config.OPERATOR_ACCESS_KEY)
   const response = await graph(
-    "query Invoices { invoices { id events { id actor actorRole } } }",
-    {},
+    "query Invoice($id: ID!) { invoice(id: $id) { id auditChain { status sealedEvents } events { id actor actorRole } } }",
+    { id },
     cookie,
   )
   expect(response.status).toBe(200)
   expect(await response.json()).toEqual({
     data: {
-      invoices: [
-        {
-          id,
-          events: [
-            { id: "evt-1", actor: "maple-ridge-operator", actorRole: "operator" },
-            { id: "evt-2", actor: "maple-ridge-agent", actorRole: "agent" },
-            { id: "evt-3", actor: "maple-ridge-approver", actorRole: "approver" },
-            { id: "evt-4", actor: "custom-actor", actorRole: "approver" },
-          ],
-        },
-      ],
+      invoice: {
+        id,
+        auditChain: { status: "unsealed", sealedEvents: 0 },
+        events: [
+          { id: "evt-1", actor: "maple-ridge-operator", actorRole: "operator" },
+          { id: "evt-2", actor: "maple-ridge-agent", actorRole: "agent" },
+          { id: "evt-3", actor: "maple-ridge-approver", actorRole: "approver" },
+          { id: "evt-4", actor: "custom-actor", actorRole: "approver" },
+        ],
+      },
     },
   })
+})
+
+it("pauses sign-in after repeated failures, even for a valid key, and recovers after the window", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] })
+  try {
+    const login = "mutation Login($key: String!) { login(accessKey: $key) { id } }"
+    for (let attempt = 0; attempt < MAX_LOGIN_FAILURES; attempt++) {
+      const failed = await graph(login, { key: "wrong-access-key-value" })
+      expect(await failed.json()).toMatchObject({
+        errors: [{ extensions: { code: "UNAUTHENTICATED" } }],
+      })
+    }
+    const paused = await graph(login, { key: config.SECOND_APPROVER_ACCESS_KEY })
+    expect(await paused.json()).toMatchObject({
+      errors: [{ extensions: { code: "RATE_LIMITED" } }],
+    })
+    expect(store.deny).toHaveBeenCalledTimes(MAX_LOGIN_FAILURES)
+    vi.setSystemTime(Date.now() + LOGIN_WINDOW_MS)
+    const recovered = await graph(login, { key: config.SECOND_APPROVER_ACCESS_KEY })
+    expect(await recovered.json()).toEqual({ data: { login: { id: "maple-ridge-approver-2" } } })
+  } finally {
+    vi.useRealTimers()
+  }
 })

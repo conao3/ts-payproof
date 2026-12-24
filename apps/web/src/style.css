@@ -641,6 +641,7 @@ label {
   font-size: 16px;
 }
 .checkbox {
+  position: relative;
   font-size: 16px;
   font-weight: 400;
   display: flex;
@@ -1222,19 +1223,45 @@ label {
     padding: 18px;
   }
 }
-
-.rehearsal-check {
-  margin-top: 22px;
+.account-id {
+  font-family: ui-monospace, "SFMono-Regular", monospace;
+  overflow-wrap: anywhere;
+}
+.account-id mark {
+  background: #f6e8cb;
+  color: #8c5e20;
+  border-radius: 3px;
+  padding: 1px 2px;
+  font-weight: 700;
+}
+.approval-target {
+  margin: 0;
   padding: 18px 22px;
-  border-left: 3px solid #af7f33;
-  background: #fbf8f1;
+  border: 1px solid #e0e5dc;
+  border-radius: 6px;
 }
-.rehearsal-check h2 {
-  font-size: 20px;
-  margin: 0 0 8px;
+.approval-target > div {
+  display: flex;
+  gap: 12px;
+  padding: 4px 0;
 }
-.rehearsal-check p {
-  font-size: 17px;
-  line-height: 1.6;
-  margin: 0 0 14px;
+.approval-target dt {
+  flex: 0 0 130px;
+  color: #7b8575;
+}
+.approval-target dd {
+  margin: 0;
+  min-width: 0;
+}
+.chain-status {
+  margin-bottom: 20px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #5e8651;
+  font-size: 14px;
+}
+.load-more {
+  flex-shrink: 0;
+  margin: 10px 0;
 }

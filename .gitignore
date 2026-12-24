@@ -6,5 +6,6 @@ result
 !.env.example
 .direnv/
 .vite-hooks/
+.lake/
 .claude-dev/
 **/generated/

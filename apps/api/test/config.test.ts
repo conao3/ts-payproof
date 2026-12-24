@@ -30,6 +30,7 @@ function validEnv(): Record<string, string> {
     SESSION_SIGNING_KEY: "session-signing-key-at-least-32-random-chars-02",
     OPERATOR_ACCESS_KEY: "operator-private-key-03",
     APPROVER_ACCESS_KEY: "approver-private-key-04",
+    SECOND_APPROVER_ACCESS_KEY: "approver-private-key-05",
     APP_ORIGIN: "http://127.0.0.1:5173",
   }
 }
@@ -107,7 +108,7 @@ describe("API and ledger configuration validation", () => {
     ).toThrow()
   })
 
-  it("requires all four secret keys to be pairwise distinct", () => {
+  it("requires all secret keys to be pairwise distinct", () => {
     const shared = "shared-secret-key-with-at-least-32-characters-long"
     expect(() =>
       readConfig({
@@ -128,6 +129,13 @@ describe("API and ledger configuration validation", () => {
         ...validEnv(),
         SESSION_SIGNING_KEY: shared,
         OPERATOR_ACCESS_KEY: shared,
+      }),
+    ).toThrow(/must all differ/i)
+    expect(() =>
+      readConfig({
+        ...validEnv(),
+        APPROVER_ACCESS_KEY: shared,
+        SECOND_APPROVER_ACCESS_KEY: shared,
       }),
     ).toThrow(/must all differ/i)
   })

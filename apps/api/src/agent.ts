@@ -97,6 +97,7 @@ export async function runAgent(
     },
     { role: "user", content: invoice.sourceEmail },
   ]
+  const lease = invoice.extractingSince ?? ""
   try {
     for (let turn = 0; turn < 6; turn++) {
       const response = await fetch(config.LLM_BASE_URL.replace(/\/$/, "") + "/chat/completions", {
@@ -140,7 +141,7 @@ export async function runAgent(
             vendor
               ? `Matched saved supplier ${vendor.name} (${vendor._id}); trusted contact and account loaded from Atlas`
               : "No saved supplier matched. Email cannot establish a trusted identity",
-            { status: "extracting", revision: invoice.revision },
+            { status: "extracting", revision: invoice.revision, extractingSince: lease },
           )
           messages.push({
             role: "tool",
@@ -158,7 +159,7 @@ export async function runAgent(
           })
         } else if (call.function.name === "request_payment") {
           const proposal = proposalSchema.parse(JSON.parse(call.function.arguments))
-          return await store.propose(actor, invoiceId, proposal)
+          return await store.propose(actor, invoiceId, proposal, lease)
         } else {
           await store.deny(
             actor,
@@ -196,7 +197,7 @@ export async function runAgent(
               undefined,
               { cause: error },
             )
-    await store.extractionFailed(actor, invoiceId, invoice.revision, safeError.message)
+    await store.extractionFailed(actor, invoiceId, lease, safeError.message)
     throw safeError
   }
 }

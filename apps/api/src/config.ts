@@ -24,6 +24,7 @@ const configSchema = z.object({
   SESSION_SIGNING_KEY: nonPlaceholder(32),
   OPERATOR_ACCESS_KEY: nonPlaceholder(16),
   APPROVER_ACCESS_KEY: nonPlaceholder(16),
+  SECOND_APPROVER_ACCESS_KEY: nonPlaceholder(16),
   APP_ORIGIN: nonPlaceholderUrl(),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(4100),
   ELEVENLABS_API_KEY: nonPlaceholder(1).optional(),
@@ -39,10 +40,11 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
     config.SESSION_SIGNING_KEY,
     config.OPERATOR_ACCESS_KEY,
     config.APPROVER_ACCESS_KEY,
+    config.SECOND_APPROVER_ACCESS_KEY,
   ]
   if (new Set(secrets).size !== secrets.length)
     throw new Error(
-      "PAYMENT_API_KEY, SESSION_SIGNING_KEY, OPERATOR_ACCESS_KEY, and APPROVER_ACCESS_KEY must all differ",
+      "PAYMENT_API_KEY, SESSION_SIGNING_KEY, OPERATOR_ACCESS_KEY, APPROVER_ACCESS_KEY, and SECOND_APPROVER_ACCESS_KEY must all differ",
     )
   return config
 }

@@ -3,7 +3,7 @@ import { http, HttpResponse } from "msw"
 import { setupServer } from "msw/node"
 import type { Db, MongoClient } from "mongodb"
 import * as z from "zod"
-import { dispatchPayment } from "../src/payment-client.ts"
+import { closeFailedDispatch, dispatchPayment } from "../src/payment-client.ts"
 import { createStore } from "../src/store.ts"
 import type { Config } from "../src/config.ts"
 import {
@@ -43,6 +43,7 @@ const config: Config = {
   SESSION_SIGNING_KEY: "test-only-signing-key-not-a-real-secret",
   OPERATOR_ACCESS_KEY: "test-only-operator",
   APPROVER_ACCESS_KEY: "test-only-approver",
+  SECOND_APPROVER_ACCESS_KEY: "synthetic-second-approver-key",
   APP_ORIGIN: "https://app.example.test",
   API_PORT: 4100,
 }
@@ -119,12 +120,6 @@ function storeFixture(initial: Invoice) {
   let current = structuredClone(initial)
   const invoices = {
     findOne: vi.fn(async () => structuredClone(current)),
-    updateOne: vi.fn(
-      async (_filter: unknown, update: { $push?: { events?: Invoice["events"][number] } }) => {
-        if (update.$push?.events) current.events.push(update.$push.events)
-        return { matchedCount: 1 }
-      },
-    ),
     findOneAndUpdate: vi.fn(
       async (
         _filter: unknown,
@@ -327,5 +322,56 @@ describe("HTTP payment dispatch and idempotent ledger reconciliation", () => {
     })
     expect(invoices.findOne).not.toHaveBeenCalled()
     expect(agent.role).toBe("agent")
+  })
+
+  it("closes an unpaid dispatch only after the ledger voids its operation", async () => {
+    const invoice = dispatchingInvoice()
+    let healthy = false
+    server.use(
+      http.post(config.MOCK_PAYMENT_API_URL, async ({ request }) => {
+        const body = z
+          .object({ query: z.string(), variables: z.record(z.string(), z.unknown()) })
+          .parse(await request.json())
+        expect(body.query).toContain("voidOperation")
+        expect(body.variables.input).toEqual({
+          tenant: invoice.tenant,
+          operationId: invoice.operationId,
+          invoiceId: invoice._id,
+        })
+        return healthy
+          ? HttpResponse.json({ data: { voidOperation: { voided: true, payment: null } } })
+          : new HttpResponse(null, { status: 503 })
+      }),
+    )
+    const { store, readCurrent } = storeFixture(invoice)
+    await expect(
+      closeFailedDispatch(store, config, operator, invoice._id, invoice.revision),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await expect(
+      closeFailedDispatch(store, config, approver, invoice._id, invoice.revision),
+    ).rejects.toMatchObject({ code: "PAYMENT_UNCERTAIN" })
+    expect(readCurrent().status).toBe("dispatching")
+    healthy = true
+    const closed = await closeFailedDispatch(store, config, approver, invoice._id, invoice.revision)
+    expect(closed).toMatchObject({
+      status: "dispatch_failed",
+      proposal: null,
+      cancelledProposal: invoice.proposal,
+      payment: null,
+    })
+  })
+
+  it("confirms the payment instead of closing when the ledger already recorded it", async () => {
+    const invoice = dispatchingInvoice()
+    server.use(
+      http.post(config.MOCK_PAYMENT_API_URL, () =>
+        HttpResponse.json({
+          data: { voidOperation: { voided: false, payment: matchingReceipt(invoice) } },
+        }),
+      ),
+    )
+    const { store } = storeFixture(invoice)
+    const result = await closeFailedDispatch(store, config, approver, invoice._id, invoice.revision)
+    expect(result.status).toBe("paid")
   })
 })

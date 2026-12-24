@@ -4,10 +4,11 @@ import { bodyLimit } from "hono/body-limit"
 import * as z from "zod"
 import { PayProofError } from "../../../packages/core/src/errors.ts"
 import type { Actor } from "../../../packages/core/src/model.ts"
-import { readSession } from "./auth.ts"
+import { authenticate, readSession } from "./auth.ts"
 import type { Config } from "./config.ts"
 import { voiceStatus } from "./elevenlabs.ts"
-import { demoTenant, type Store } from "./store.ts"
+import { demoTenant } from "./database.ts"
+import type { Store } from "./store.ts"
 import { answerVoiceQuestion, type VoiceStore } from "./voice.ts"
 import { VoiceResponseError } from "./voice-errors.ts"
 
@@ -68,8 +69,12 @@ export function createVoiceRoutes(
       return c.json({ error: "Sign in to ask about this invoice" }, 401)
     }
     try {
-      await store.principal(actor)
-    } catch {
+      await authenticate(store, actor)
+    } catch (error) {
+      if (error instanceof PayProofError && error.code === "UNAUTHENTICATED") {
+        await recordDenial(actor, null, error.message)
+        return c.json({ error: error.message }, 401)
+      }
       await recordDenial(actor, null, "This identity is disabled or unavailable")
       return c.json({ error: "This identity is disabled or unavailable" }, 403)
     }
