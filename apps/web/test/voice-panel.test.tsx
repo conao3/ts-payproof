@@ -39,6 +39,7 @@ async function flush() {
   })
 }
 
+const advance = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms))
 function requestHref(input: Parameters<typeof fetch>[0]): string {
   return typeof input === "string" ? input : input instanceof URL ? input.href : input.url
 }
@@ -216,5 +217,64 @@ describe("VoicePanel error boundaries and recording guards", () => {
     expect(uploadedFile).not.toBeNull()
     expect(uploadedFile!.name).toBe("question.ogg")
     expect(uploadedFile!.type).toBe("audio/ogg;codecs=opus")
+  })
+
+  it("gives a new recording its full 20 seconds after an earlier one ends by itself", async () => {
+    globalThis.fetch = vi.fn<typeof fetch>(async () =>
+      Response.json({ transcription: true, speech: false, message: null }),
+    )
+    const recorders: FakeMediaRecorder[] = []
+    class FakeMediaRecorder {
+      static isTypeSupported() {
+        return true
+      }
+      state: "inactive" | "recording" = "inactive"
+      mimeType = "audio/webm"
+      ondataavailable: ((event: { data: Blob }) => void) | null = null
+      onstop: (() => void) | null = null
+      constructor() {
+        recorders.push(this)
+      }
+      start() {
+        this.state = "recording"
+      }
+      stop() {
+        this.state = "inactive"
+        this.onstop?.()
+      }
+    }
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Test stand-in for browser MediaRecorder API.
+    globalThis.MediaRecorder = FakeMediaRecorder as unknown as typeof MediaRecorder
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: vi.fn() }] })) },
+    })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const record = async () => {
+        const start = Array.from(container.querySelectorAll("button")).find((btn) =>
+          btn.textContent?.includes("Record question"),
+        )!
+        await act(async () => start.click())
+        await flush()
+      }
+      await act(async () => {
+        root!.render(<VoicePanel invoiceId="00000000-0000-4000-8000-000000000001" />)
+      })
+      await flush()
+
+      await record()
+      await advance(3_000)
+      await act(async () => recorders[0]!.stop())
+      await advance(5_000)
+      await record()
+      expect(recorders).toHaveLength(2)
+      await advance(15_000)
+      expect(recorders[1]!.state).toBe("recording")
+      await advance(6_000)
+      expect(recorders[1]!.state).toBe("inactive")
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

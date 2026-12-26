@@ -197,7 +197,11 @@ export async function runAgent(
               undefined,
               { cause: error },
             )
-    await store.extractionFailed(actor, invoiceId, lease, safeError.message)
+    try {
+      await store.extractionFailed(actor, invoiceId, lease, safeError.message)
+    } catch {
+      // Preserve the primary failure. The invoice stays in extracting until its lease expires.
+    }
     throw safeError
   }
 }

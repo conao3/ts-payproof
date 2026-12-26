@@ -83,9 +83,14 @@ const viewer = (actor: Actor) => ({
 })
 export function createResolvers(store: Store, config: Config): Resolvers {
   const limiter = createLoginLimiter()
+  /** Requests whose anonymous denial is recorded, so that aliased fields cannot multiply writes. */
+  const deniedRequests = new WeakSet<GraphQLContext>()
   async function identity(context: GraphQLContext): Promise<Actor> {
     if (!context.actor) {
-      await store.deny(unauthenticatedActor, null, "Sign in to continue")
+      if (!deniedRequests.has(context)) {
+        deniedRequests.add(context)
+        await store.deny(unauthenticatedActor, null, "Sign in to continue")
+      }
       throw new PayProofError("UNAUTHENTICATED", "Sign in to continue")
     }
     try {

@@ -171,7 +171,9 @@ export function VoicePanel({ invoiceId }: { invoiceId: string }) {
       current.ondataavailable = (event) => {
         if (event.data.size) chunks.push(event.data)
       }
+      let limit: ReturnType<typeof setTimeout> | undefined
       current.onstop = () => {
+        clearTimeout(limit)
         stream.current?.getTracks().forEach((track) => track.stop())
         if (!mounted.current) return
         setRecording(false)
@@ -185,7 +187,8 @@ export function VoicePanel({ invoiceId }: { invoiceId: string }) {
       }
       current.start()
       setRecording(true)
-      timer.current = setTimeout(stopRecording, 20_000)
+      limit = setTimeout(stopRecording, 20_000)
+      timer.current = limit
     } catch {
       stream.current?.getTracks().forEach((track) => track.stop())
       setError("Microphone access was not available. You can type your question instead")

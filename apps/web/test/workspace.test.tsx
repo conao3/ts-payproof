@@ -38,6 +38,7 @@ async function flush() {
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
 }
+const advance = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms))
 function setInputValue(input: HTMLInputElement, value: string) {
   const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")
   descriptor?.set?.call(input, value)
@@ -148,7 +149,11 @@ const summarize = (invoice: Sample) => ({
 })
 
 /** Serve the first invoice on page one and any others on page two. */
-async function render(invoices: Sample[], person = { id: "usr_alpha", role: "operator" }) {
+async function render(
+  invoices: Sample[],
+  person = { id: "usr_alpha", role: "operator" },
+  signOut = async () => {},
+) {
   const link = new ApolloLink(
     (operation) =>
       new Observable((observer) => {
@@ -166,7 +171,9 @@ async function render(invoices: Sample[], person = { id: "usr_alpha", role: "ope
                     awaitingReviewCount: 1,
                   },
                 }
-              : { invoice: invoices.find((invoice) => invoice.id === id) },
+              : operation.operationName === "RunAgent"
+                ? { runInvoiceAgent: invoices[0] }
+                : { invoice: invoices.find((invoice) => invoice.id === id) },
         })
         observer.complete()
       }),
@@ -176,7 +183,7 @@ async function render(invoices: Sample[], person = { id: "usr_alpha", role: "ope
       <ApolloProvider client={new ApolloClient({ link, cache: createCache() })}>
         <Workspace
           person={{ ...person, organization: "Maple Ridge Construction" }}
-          signOut={async () => {}}
+          signOut={signOut}
         />
       </ApolloProvider>,
     )
@@ -286,6 +293,43 @@ describe("Workspace", () => {
     root = createRoot(container)
     await render([{ ...extracting, extractionRetryAt: new Date(Date.now() - 1).toISOString() }])
     expect(button("Run invoice agent")).toBeDefined()
+  })
+
+  it("offers a rerun extraction again as soon as its new lease expires", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const extracting = (leaseMs: number) => ({
+        ...sampleInvoice,
+        status: "extracting",
+        extractionRetryAt: new Date(Date.now() + leaseMs).toISOString(),
+      })
+      const invoices = [extracting(30_000)]
+      await render(invoices)
+      expect(button("Run invoice agent")).toBeUndefined()
+      await advance(70_000)
+      expect(button("Run invoice agent")).toBeDefined()
+
+      invoices[0] = extracting(20_000)
+      await click(button("Run invoice agent"))
+      expect(button("Run invoice agent")).toBeUndefined()
+      await advance(10_000)
+      expect(button("Run invoice agent")).toBeUndefined()
+      await advance(12_000)
+      expect(button("Run invoice agent")).toBeDefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("reports a failed sign-out and keeps the workspace open", async () => {
+    await render([sampleInvoice], undefined, async () => {
+      throw new TypeError("Failed to fetch")
+    })
+    await click(container.querySelector<HTMLElement>('[aria-label="Sign out"]'))
+    expect(container.querySelector(".work-area > [role=alert]")?.textContent).toContain(
+      "Sign-out could not be completed. Try again",
+    )
+    expect(container.querySelector(".invoice-heading")).not.toBeNull()
   })
 
   it("warns when the audit chain is broken", async () => {

@@ -591,6 +591,17 @@ it("records security denials on failed login, disabled principal, and forbidden 
   )
 })
 
+it("records one denial per anonymous request, however many fields it aliases", async () => {
+  const fields = Array.from({ length: 50 }, (_, index) => `a${index}: vendors { id }`).join(" ")
+  const response = await graph(`query { ${fields} }`, {})
+  expect(await response.json()).toMatchObject({
+    errors: [{ extensions: { code: "UNAUTHENTICATED" } }],
+  })
+  expect(store.deny).toHaveBeenCalledOnce()
+  await graph(`query { ${fields} }`, {})
+  expect(store.deny).toHaveBeenCalledTimes(2)
+})
+
 it("resolves schema.graphql and project root independently of process.cwd()", () => {
   const graphqlModuleUrl = new URL("../src/graphql.ts", import.meta.url).href
   const output = execFileSync(

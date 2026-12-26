@@ -46,13 +46,17 @@ export type Act = (label: string, fn: () => Promise<unknown>) => Promise<void>
 /** Whether an abandoned extraction can be retried now. Turns true when its lease expires. */
 function useLeaseExpired(retryAt: string | null | undefined): boolean {
   const [now, setNow] = useState(Date.now)
-  const remaining = retryAt ? Date.parse(retryAt) - now : null
+  const expiry = retryAt ? Date.parse(retryAt) : null
   useEffect(() => {
-    if (remaining === null || remaining <= 0) return undefined
-    const timer = setTimeout(() => setNow(Date.now()), remaining)
+    if (expiry === null) return undefined
+    // A timer can fire slightly early, so never record a time before the expiry it waited for.
+    const timer = setTimeout(
+      () => setNow(Math.max(Date.now(), expiry)),
+      Math.max(expiry - Date.now(), 0),
+    )
     return () => clearTimeout(timer)
-  }, [remaining])
-  return remaining !== null && remaining <= 0
+  }, [expiry])
+  return expiry !== null && expiry <= now
 }
 
 /** Render with a key of ID, revision, and status so that drafts never outlive what they describe. */

@@ -60,6 +60,14 @@ export function Workspace({
       }
     }
   }
+  async function leave() {
+    setError("")
+    try {
+      await signOut()
+    } catch {
+      setError("Sign-out could not be completed. Try again")
+    }
+  }
   async function processEmail(email: string) {
     await act("Reading email and checking supplier…", async () => {
       const result = await submit({ variables: { email, idempotencyKey: crypto.randomUUID() } })
@@ -83,7 +91,7 @@ export function Workspace({
         <div className="identity">
           <span className="avatar">{operator ? "OP" : "AP"}</span>
           <span title={person.id}>{operator ? "Finance operator" : "Payment approver"}</span>
-          <Button className="icon-button" aria-label="Sign out" onPress={() => void signOut()}>
+          <Button className="icon-button" aria-label="Sign out" onPress={() => void leave()}>
             <LogOut size={17} />
           </Button>
         </div>

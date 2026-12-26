@@ -22,7 +22,7 @@
 ## Validation
 
 - Standard check (GraphQL codegen, formatting, type-aware lint, typecheck, and unit/protocol/UI/PBT tests): `nix develop --command vp run check`
-- Flake formatting and package build: `nix fmt -- --fail-on-change` and `nix build --no-link` (or `nix flake check`)
+- Flake formatting and package build: `nix fmt -- --fail-on-change` and `nix build --no-link` (`nix flake check` covers formatting and the Lean proofs, not the package build)
 - Live Atlas concurrency and transaction suite (requires `MONGODB_URI`): `nix develop --command pnpm test:atlas`
 - Lean model proofs: `nix build --no-link .#checks.x86_64-linux.proofs`; differential test against the model: `nix develop .#proofs --command pnpm test:oracle`
 - After changing `proofs/`, regenerate `proofs/vectors.txt` with `nix run .#oracle -- vectors`.

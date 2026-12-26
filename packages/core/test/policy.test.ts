@@ -258,8 +258,8 @@ describe("payment authority is bound to the actual instruction", () => {
           for (const candidate of mutations) {
             expect(paymentHash(candidate)).not.toBe(original)
           }
-          // Slot 9 (currency) sensitivity in the 11-tuple digest:
-          const altCurrencyDigest = digest([
+          // Currency is always CAD, so pin the exact 11-tuple instead of mutating slot 9:
+          const expected = digest([
             base.tenant,
             base._id,
             base.revision,
@@ -268,11 +268,11 @@ describe("payment authority is bound to the actual instruction", () => {
             base.vendor.revision,
             base.proposal.invoiceNumber,
             base.proposal.amountCents,
-            "USD",
+            "CAD",
             base.proposal.beneficiaryAccount,
             base.policyRevision,
           ])
-          expect(altCurrencyDigest).not.toBe(original)
+          expect(original).toBe(expected)
 
           // Idempotence of proposalSchema normalization (including full-width ASCII variants):
           const messy = {

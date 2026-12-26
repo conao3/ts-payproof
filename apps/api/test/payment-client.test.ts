@@ -11,7 +11,6 @@ import {
   paymentHash,
   type Actor,
   type Invoice,
-  type Payment,
   type Vendor,
 } from "../../../packages/core/src/model.ts"
 
@@ -50,7 +49,6 @@ const config: Config = {
 
 const operator: Actor = { id: "demo-operator", tenant: "demo", role: "operator" }
 const approver: Actor = { id: "demo-approver", tenant: "demo", role: "approver" }
-const agent: Actor = { id: "demo-agent", tenant: "demo", role: "agent" }
 
 const vendor: Vendor = {
   _id: "cedar-supply",
@@ -171,7 +169,6 @@ function storeFixture(initial: Invoice) {
     store: createStore(client, db),
     invoices,
     readCurrent: (): Invoice => structuredClone(current),
-    toStoredPayment: (receipt: ReturnType<typeof matchingReceipt>): Payment => receipt,
   }
 }
 
@@ -321,7 +318,6 @@ describe("HTTP payment dispatch and idempotent ledger reconciliation", () => {
       code: "FORBIDDEN",
     })
     expect(invoices.findOne).not.toHaveBeenCalled()
-    expect(agent.role).toBe("agent")
   })
 
   it("closes an unpaid dispatch only after the ledger voids its operation", async () => {

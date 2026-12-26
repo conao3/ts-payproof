@@ -221,6 +221,21 @@ describe("real HTTP agent tool protocol with a controlled provider", () => {
       "Language model request failed (HTTP 503)",
     )
   })
+  it("keeps the provider failure when recording the extraction failure also fails", async () => {
+    server.use(
+      http.post(
+        "https://llm.example.test/v1/chat/completions",
+        () => new HttpResponse(null, { status: 503 }),
+      ),
+    )
+    const { store } = fixture()
+    store.extractionFailed.mockRejectedValueOnce(new Error("secondary write failed"))
+    await expect(runAgent(store, config, operator, "invoice", 0)).rejects.toMatchObject({
+      code: "AGENT_UNAVAILABLE",
+      message: "Language model request failed (HTTP 503)",
+    })
+    expect(store.extractionFailed).toHaveBeenCalledOnce()
+  })
   it("rejects completions without a required tool call", async () => {
     server.use(
       http.post("https://llm.example.test/v1/chat/completions", () =>
