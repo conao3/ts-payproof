@@ -117,7 +117,7 @@
               src = appSrc;
               inherit pnpm;
               fetcherVersion = 5;
-              hash = "sha256-F8wqLvZ2wBMvRucsxQdU4nz6buWcMCl1vpsMq9jfA7U=";
+              hash = "sha256-vY+LZWBMf6YBjczx+Dzj9Rk0QpKn9HfNtfAxmPcKbsQ=";
             };
             buildPhase = ''
               runHook preBuild
@@ -128,7 +128,7 @@
             '';
             installPhase = ''
               runHook preInstall
-              CI=1 pnpm prune --prod --ignore-scripts
+              CI=1 pnpm install --prod --frozen-lockfile --offline --ignore-scripts --config.trust-lockfile=true
               rm -rf node_modules/@payproof node_modules/.pnpm/node_modules/@payproof
               mkdir -p $out/lib/payproof/scripts $out/bin
               cp -r dist node_modules schema.graphql package.json $out/lib/payproof/

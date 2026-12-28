@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util"
-import { MongoServerError, type CreateIndexesOptions, type Db } from "mongodb"
+import { MongoServerError, type IndexOptions, type Db } from "mongodb"
 import { accountSchema, type Principal, type Vendor } from "../../../packages/core/src/model.ts"
 import { invoiceStatuses } from "../../../packages/core/src/workflow.ts"
 
@@ -28,7 +28,7 @@ const invoiceValidator = {
 type IndexSpec = {
   collection: string
   key: Record<string, 1 | -1>
-  options: Pick<CreateIndexesOptions, "unique" | "partialFilterExpression" | "expireAfterSeconds">
+  options: Pick<IndexOptions, "unique" | "partialFilterExpression" | "expireAfterSeconds">
 }
 const indexes: IndexSpec[] = [
   { collection: "invoices", key: { tenant: 1, submissionKey: 1 }, options: { unique: true } },

@@ -23,11 +23,11 @@
     "@apollo/server": "^6.0.1",
     "@conao3/apollo-server-integration-hono": "^0.2.0",
     "@graphql-typed-document-node/core": "^3.3.0",
-    "@hono/node-server": "^2.1.13",
+    "@hono/node-server": "^2.2.0",
     "graphql": "^17.1.0",
-    "hono": "^5.0.3",
-    "lucide-react": "^1.94.0",
-    "mongodb": "^7.10.1",
+    "hono": "^5.0.6",
+    "lucide-react": "^1.96.0",
+    "mongodb": "^8.0.0",
     "react": "^19.3.1",
     "react-aria-components": "^1.23.0",
     "react-dom": "^19.3.1",
@@ -43,11 +43,11 @@
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.1",
+    "@vitejs/plugin-react": "^6.4.0",
     "fast-check": "^5.0.1",
     "happy-dom": "^21.0.4",
-    "msw": "^3.0.12",
+    "msw": "^3.0.13",
     "tailwindcss": "^4.3.5",
-    "vite-plus": "1.11.1"
+    "vite-plus": "1.12.0"
   }
 }

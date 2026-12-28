@@ -17,10 +17,10 @@ pnpm run dev
 
 ### Approval path comparison
 
-| Invoice scenario | Automated extraction | Required human approval | Payment instruction lock |
-| --- | --- | --- | --- |
-| Bank account matches saved supplier record | Tool-calling LLM extracts fields and matches MongoDB Atlas record | Single approver | 11-field SHA-256 hash |
-| Bank account differs from saved supplier record | Flagged as account change and placed on hold | Approver 1 verifies supplier via saved contact channel; Approver 2 signs off | Exact 11-field SHA-256 hash |
+| Invoice scenario                                | Automated extraction                                              | Required human approval                                                      | Payment instruction lock    |
+| ----------------------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------- | --------------------------- |
+| Bank account matches saved supplier record      | Tool-calling LLM extracts fields and matches MongoDB Atlas record | Single approver                                                              | 11-field SHA-256 hash       |
+| Bank account differs from saved supplier record | Flagged as account change and placed on hold                      | Approver 1 verifies supplier via saved contact channel; Approver 2 signs off | Exact 11-field SHA-256 hash |
 
 ## How it works
 
@@ -33,13 +33,13 @@ pnpm run dev
 
 ### Workspace layout
 
-| Path | Role |
-| --- | --- |
-| `packages/core` | Shared domain models, 11-field payment instruction hashing, and audit chain verification |
-| `apps/api` | Backend API, LLM extraction pipeline, MongoDB Atlas persistence, and approval workflows |
-| `apps/mock-payment` | Simulated payment ledger with idempotent dispatch resolution |
-| `apps/web` | Reviewer web interface for invoice triage, verification, and audit inspection |
-| `proofs/` | Formal invariants and safety proofs for approval gating and state transitions |
+| Path                | Role                                                                                     |
+| ------------------- | ---------------------------------------------------------------------------------------- |
+| `packages/core`     | Shared domain models, 11-field payment instruction hashing, and audit chain verification |
+| `apps/api`          | Backend API, LLM extraction pipeline, MongoDB Atlas persistence, and approval workflows  |
+| `apps/mock-payment` | Simulated payment ledger with idempotent dispatch resolution                             |
+| `apps/web`          | Reviewer web interface for invoice triage, verification, and audit inspection            |
+| `proofs/`           | Formal invariants and safety proofs for approval gating and state transitions            |
 
 ## Audit and recovery
 
